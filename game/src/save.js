@@ -36,6 +36,21 @@ export function saveCareer(career) {
   }
 }
 
+// Consecutive days with a daily result, counting back from today (or
+// yesterday, if today's daily is still unplayed).
+export function dailyStreak(career, today = new Date()) {
+  const keyOf = (d) => String(
+    d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate());
+  const cursor = new Date(today);
+  if (!career.daily[keyOf(cursor)]) cursor.setDate(cursor.getDate() - 1);
+  let streak = 0;
+  while (career.daily[keyOf(cursor)]) {
+    streak++;
+    cursor.setDate(cursor.getDate() - 1);
+  }
+  return streak;
+}
+
 export function recordMatch(career, match, dailyKey = null) {
   career.matches++;
   const won = match.winner === 0;

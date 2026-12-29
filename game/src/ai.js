@@ -7,7 +7,8 @@
 import { ICE, SHEET, WEIGHT } from './config.js';
 import { gaussian } from './rng.js';
 import { currentScore, inFreeGuardZone, inHouse } from './rules.js';
-import { distanceToButton, previewPath } from './physics.js';
+import { distanceToButton } from './physics.js';
+import { previewPath } from './preview.js';
 
 // Decide the call. `smarts` gates the tactical options: a club skip mostly
 // draws; a world skip freezes, guards her counters and peels yours.

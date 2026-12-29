@@ -140,36 +140,3 @@ function collide(stones, events) {
 export function anyMoving(stones) {
   return stones.some((s) => !s.removed && s.moving);
 }
-
-// Simulate a delivery on a cloned sheet and return the path points plus
-// where the ghost stone ends up. Used for the aim preview and by the AI to
-// check its own call before throwing. Stops the polyline at first contact
-// so the preview promises a line, not a prophecy.
-export function previewPath(stones, team, angle, speed, spin) {
-  const ghost = makeStone(team, SHEET.hackX, SHEET.centerY);
-  ghost.vx = Math.cos(angle) * speed;
-  ghost.vy = Math.sin(angle) * speed;
-  ghost.spin = spin;
-  ghost.moving = true;
-  ghost.delivered = true;
-  const clones = stones.filter((s) => !s.removed).map((s) => ({ ...s }));
-  const field = [...clones, ghost];
-  const points = [{ x: ghost.x, y: ghost.y }];
-  let contact = null;
-  for (let t = 0; t < 14 && ghost.moving && !ghost.removed; t += 1 / 60) {
-    const events = stepStones(field, 1 / 60);
-    if (events.length > 0 && !contact) {
-      const other = events[0].a === ghost ? events[0].b : events[0].a;
-      contact = { x: ghost.x, y: ghost.y, hit: other };
-      points.push({ x: ghost.x, y: ghost.y });
-      break;
-    }
-    if (points.length === 0 ||
-        Math.hypot(ghost.x - points[points.length - 1].x,
-                   ghost.y - points[points.length - 1].y) > 16) {
-      points.push({ x: ghost.x, y: ghost.y });
-    }
-  }
-  points.push({ x: ghost.x, y: ghost.y });
-  return { points, rest: { x: ghost.x, y: ghost.y }, contact, removed: ghost.removed };
-}

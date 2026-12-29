@@ -2,8 +2,11 @@
 // the turn order; delegates ice to physics.js, scoring to rules.js, the
 // opposing skip to ai.js and every pixel to render.js.
 
-import { MATCH, RIVALS, SHEET, SHOT_TYPES, TEAMS, VIEW, WEIGHT } from './config.js';
-import { anyMoving, makeStone, previewPath, speedOf, stepStones } from './physics.js';
+import { MATCH, SHEET, VIEW, WEIGHT } from './config.js';
+import { RIVALS, TEAMS } from './teams.js';
+import { SHOT_TYPES } from './calls.js';
+import { anyMoving, makeStone, speedOf, stepStones } from './physics.js';
+import { previewPath } from './preview.js';
 import {
   currentScore, freeGuardViolation, newMatch, recordEnd, settleEnd,
   teamToThrow, violatesHogLine,
@@ -16,7 +19,7 @@ import {
 import { loadCareer, recordMatch, saveCareer } from './save.js';
 import { dailyLabel, dailySeed, makeRng } from './rng.js';
 import { drawScene } from './render.js';
-import { stageShot } from './shots.js';
+import { stageShot } from './staging.js';
 
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
@@ -77,8 +80,11 @@ function banner(message, seconds = 2.6) {
 }
 
 function refreshPreview() {
-  state.preview = previewPath(
-    state.stones, 0, state.aimAngle, WEIGHT.speedFor(state.weight), state.spin);
+  // Both futures: left alone the curl bends it; swept it runs farther and
+  // straighter. The player picks which one happens after release.
+  const speed = WEIGHT.speedFor(state.weight);
+  state.preview = previewPath(state.stones, 0, state.aimAngle, speed, state.spin, false);
+  state.previewSwept = previewPath(state.stones, 0, state.aimAngle, speed, state.spin, true);
 }
 
 // ---- match flow -------------------------------------------------------------
