@@ -5,7 +5,10 @@
 import { MATCH, SHEET, VIEW, WEIGHT } from './config.js';
 import { RIVALS, TEAMS } from './teams.js';
 import { SHOT_TYPES } from './calls.js';
-import { anyMoving, makeStone, speedOf, stepStones } from './physics.js';
+import {
+  anyMoving, curlAccel, effectiveFriction, getIceFactor, makeStone,
+  setIceFactor, speedOf, stepStones,
+} from './physics.js';
 import { previewPath } from './preview.js';
 import {
   currentScore, freeGuardViolation, newMatch, recordEnd, settleEnd,
@@ -59,6 +62,12 @@ const state = {
   dailyKey: null,
   trailTimer: 0,
   time: 0,
+  iceFactor: 1,
+  telemetry: null,      // live speed / curl / travel while a stone runs
+  shotReport: null,     // predicted vs actual, filled when a stone stops
+  deliveryPlan: null,   // what the preview promised at release
+  sweepSeconds: 0,
+  collisionCount: 0,
 };
 
 // Screenshot staging: ?shot=play|aim|codex|clear freezes one honest scene.
@@ -105,6 +114,12 @@ function startMatch(rivalIndex, daily = false) {
 }
 
 function beginEnd() {
+  // The ice changes a little every end — fast early, grippy late — and the
+  // factor is shown on the scoreboard so the player can plan for it.
+  const factor = 0.96 + ((state.match.end * 7) % 5) * 0.02;
+  setIceFactor(factor);
+  state.iceFactor = getIceFactor();
+  state.shotReport = null;
   state.stones = [];
   state.brushTrail = [];
   state.sweepers = [];
@@ -131,7 +146,7 @@ function nextThrow() {
     const rival = RIVALS[state.match.rivalIndex];
     state.aiCall = chooseCall(state.stones, state.match, rival, state.rng);
     say(describeCall(state.aiCall, rival.name),
-      `${rival.team} · stone ${state.match.stonesThrown + 1} of 16`);
+      `${rival.team} · stone ${state.match.stonesThrown + 1} of ${MATCH.stonesPerEnd * 2}`);
   }
 }
 
@@ -147,6 +162,20 @@ function deliver(team, angle, speed, spin) {
     .filter((s) => !s.removed)
     .map((s) => ({ id: s.id, team: s.team, x: s.x, y: s.y, removed: false }));
   state.opponentsBefore = state.stones.filter((s) => s.team === 1 && !s.removed).length;
+  // Remember what the preview promised so the result can be explained:
+  // predicted rest (unswept and swept), release weight and turn.
+  const plan = team === 0 && state.preview
+    ? { predicted: state.preview.rest, predictedSwept: state.previewSwept?.rest }
+    : { predicted: previewPath(state.stones, team, angle, speed, spin, false).rest,
+        predictedSwept: previewPath(state.stones, team, angle, speed, spin, true).rest };
+  state.deliveryPlan = {
+    ...plan, team, speed, spin,
+    weight: Math.round(WEIGHT.weightFor(speed)),
+    releaseSpeed: speed,
+  };
+  state.sweepSeconds = 0;
+  state.collisionCount = 0;
+  state.shotReport = null;
   state.stones.push(stone);
   state.deliveredStone = stone;
   state.deliveredTeam = team;
@@ -194,6 +223,27 @@ function resolveDelivery() {
       saveCareer(state.career);
     }
   }
+  // Predicted vs actual: where the preview said it would stop, where it
+  // stopped, and why — sweep time, contact, or the curl doing its work.
+  if (stone && state.deliveryPlan) {
+    const plan = state.deliveryPlan;
+    const actual = { x: stone.x, y: stone.y };
+    const offset = Math.hypot(actual.x - plan.predicted.x, actual.y - plan.predicted.y);
+    const reasons = [];
+    if (state.collisionCount > 0) reasons.push(`${state.collisionCount} contact${state.collisionCount > 1 ? 's' : ''} moved it`);
+    if (state.sweepSeconds > 0.4) reasons.push(`swept ${state.sweepSeconds.toFixed(1)}s: farther, straighter`);
+    if (stone.removed) reasons.push('out of play');
+    if (reasons.length === 0) reasons.push(offset < 24 ? 'on the preview line' : 'curl took it off line');
+    state.shotReport = {
+      team: plan.team, weight: plan.weight,
+      predicted: plan.predicted, predictedSwept: plan.predictedSwept,
+      actual, offset: Math.round(offset),
+      sweepSeconds: state.sweepSeconds,
+      collisions: state.collisionCount,
+      reason: reasons.join(' · '),
+    };
+  }
+  state.telemetry = null;
   state.stones = state.stones.filter((s) => !s.removed);
   state.deliveredStone = null;
   state.sweepers = [];
@@ -251,8 +301,19 @@ function update(dt) {
     state.sweeping = Boolean(wantSweep && stone.moving && !stone.removed);
     sweepSound(state.sweeping);
 
+    if (state.sweeping) state.sweepSeconds += dt;
     const events = stepStones(state.stones, dt, state.sweeping ? stone.id : -1);
+    state.collisionCount += events.length;
     for (const e of events) collisionSound(e.impact);
+    // Live telemetry: the numbers on screen are the numbers in the step.
+    const speed = speedOf(stone);
+    state.telemetry = {
+      speed: Math.round(speed),
+      curl: Math.abs(curlAccel(stone, state.sweeping)).toFixed(1),
+      travelLeft: Math.round((speed * speed) / (2 * effectiveFriction(state.sweeping))),
+      sweeping: state.sweeping,
+      iceFactor: state.iceFactor,
+    };
     const fastest = Math.max(0, ...state.stones.map(speedOf));
     slideSound(fastest);
 

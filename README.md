@@ -57,3 +57,34 @@ MAKEFUN_OUTPUT_DIR=out node main.ts   # rehearse the hand-in locally
 
 Plain static files, no build step, no network requests, sound synthesized
 with WebAudio. Screenshot staging scenes live at `?shot=play|aim|codex|clear`.
+
+## Architecture
+
+One authoritative match state in `main.js`; every other module is a pure
+function of it or a drawing of it. Physics never reads the HUD, scoring
+never draws, and the AI only decides — it cannot touch the rules.
+
+| Module | Single responsibility |
+|---|---|
+| `config.js` | Sheet geometry, ice constants, weight dial |
+| `physics.js` | Stone motion: friction, curl, sweeping, collisions, ice condition |
+| `preview.js` | Aim ghost — the real physics step on a cloned sheet |
+| `rules.js` | Scoring, hammer, hog line, free guard zone, match state |
+| `ai.js` | Opposing skip: situational call choice + delivery planning |
+| `calls.js` | The five shot calls and their suggested weights |
+| `teams.js` | Teams, rivals, boards |
+| `render.js` | Every pixel: sheet, stones, HUD, codex, summary |
+| `main.js` | Match director: state, clock, input, turn order |
+| `staging.js` | Deterministic screenshot scenes |
+| `save.js` / `rng.js` / `audio.js` | Career save, seeded RNG, synthesized sound |
+
+The numbers on screen are the numbers in the simulation: live telemetry
+(speed, curl, travel left), the ice factor per end, and a predicted-vs-
+actual marker pair after every delivery.
+
+## Tests
+
+```
+node tests/ledger.mjs          # screenshot story arithmetic
+node tests/physics-rules.mjs   # physics parameters + rules boundaries
+```

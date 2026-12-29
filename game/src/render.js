@@ -9,7 +9,7 @@ import { BOARDS, RIVALS, TEAMS } from './teams.js';
 import { SHOT_TYPES } from './calls.js';
 import { dailyStreak } from './save.js';
 import { makeRng } from './rng.js';
-import { currentScore, endLabel } from './rules.js';
+import { currentScore, endLabel, teamToThrow } from './rules.js';
 
 const INK = '#12303f';
 const PAPER = '#f4fbff';
@@ -233,6 +233,42 @@ export function drawStone(ctx, stone, opts = {}) {
   ctx.fillStyle = '#e8edf0';
   ctx.fill();
   ctx.restore();
+  // Turn indicator: a curved arrow on the plate showing which way the
+  // stone is bending, so spin is readable on the rock itself.
+  if (stone.spin) {
+    ctx.save();
+    ctx.translate(stone.x, stone.y);
+    ctx.strokeStyle = 'rgba(255,255,255,0.95)';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    const dir = stone.spin > 0 ? 1 : -1;
+    ctx.arc(0, 0, r * 0.52, dir > 0 ? -2.4 : 0.7, dir > 0 ? -0.7 : 2.4, dir < 0);
+    ctx.stroke();
+    const tipA = dir > 0 ? -0.7 : 2.4;
+    const tipX = Math.cos(tipA) * r * 0.52;
+    const tipY = Math.sin(tipA) * r * 0.52;
+    ctx.beginPath();
+    ctx.moveTo(tipX, tipY);
+    ctx.lineTo(tipX - 6 * Math.cos(tipA - dir * 0.6), tipY - 6 * Math.sin(tipA - dir * 0.6));
+    ctx.lineTo(tipX - 6 * Math.cos(tipA + dir * 0.6), tipY - 6 * Math.sin(tipA + dir * 0.6));
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(255,255,255,0.95)';
+    ctx.fill();
+    ctx.restore();
+  }
+  if (opts.live) {
+    // The stone in motion wears a white ring; settled stones do not.
+    ctx.beginPath();
+    ctx.arc(stone.x, stone.y, r + 5, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(255,255,255,0.95)';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(stone.x, stone.y, r + 8, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(14,127,184,0.8)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
   if (opts.counting) {
     ctx.beginPath();
     ctx.arc(stone.x, stone.y, r + 6 + Math.sin(opts.time * 4) * 2, 0, Math.PI * 2);
@@ -311,7 +347,7 @@ function drawBrushTrail(ctx, trail) {
     // against the pebbled ice around it.
     ctx.beginPath();
     ctx.ellipse(mark.x, mark.y, 30, 11, mark.angle, 0, Math.PI * 2);
-    ctx.fillStyle = `rgba(47,127,200,${0.30 * mark.life})`;
+    ctx.fillStyle = `rgba(20,90,160,${0.55 * mark.life})`;
     ctx.fill();
     ctx.beginPath();
     ctx.ellipse(mark.x, mark.y, 24, 8, mark.angle, 0, Math.PI * 2);
@@ -386,14 +422,28 @@ function drawScoreboard(ctx, state) {
   text(ctx, line, VIEW.width / 2, 82, 14,
     match.over ? '#ffd94d'
       : counting.team === -1 ? '#9fc6dd' : TEAMS[counting.team].handle, 'center', 800);
+  // Ice condition + whose throw: the two facts that frame every decision.
+  const ice = state.iceFactor || 1;
+  const iceLabel = ice < 0.99 ? 'FAST' : ice > 1.01 ? 'GRIPPY' : 'TRUE';
+  ctx.fillStyle = 'rgba(255,255,255,0.14)';
+  roundRect(ctx, VIEW.width / 2 - 330, 68, 150, 24, 12);
+  ctx.fill();
+  text(ctx, `ICE ${ice.toFixed(2)}× ${iceLabel}`, VIEW.width / 2 - 255, 81, 12,
+    '#cfe8f5', 'center', 800);
+  if (!match.over) {
+    const yours = state.deliveredTeam === 0;
+    ctx.fillStyle = yours ? '#2e9e6b' : '#7a1f3d';
+    roundRect(ctx, VIEW.width / 2 + 180, 68, 150, 24, 12);
+    ctx.fill();
+    text(ctx, yours ? '● YOUR THROW' : '● THEIR THROW', VIEW.width / 2 + 255, 81, 12,
+      '#ffffff', 'center', 900);
+  }
 }
 
 function countThrown(match, team) {
-  // Stones thrown alternate from the non-hammer team.
-  const lead = 1 - match.hammer;
   let n = 0;
   for (let i = 0; i < match.stonesThrown; i++) {
-    if ((i % 2 === 0 ? lead : match.hammer) === team) n++;
+    if (teamToThrow(match.hammer, i) === team) n++;
   }
   return n;
 }
@@ -429,7 +479,11 @@ function drawControlBar(ctx, state) {
     text(ctx, state.sweeping ? 'SWEEPING — FARTHER AND STRAIGHTER'
       : (yours ? 'HOLD SPACE TO SWEEP — OR LET IT CURL' : 'THEIR STONE IS RUNNING…'),
       VIEW.width / 2, y + 30, 24, state.sweeping ? '#ffd94d' : '#ffffff', 'center', 900);
-    text(ctx, state.message || '', VIEW.width / 2, y + 62, 16, '#9fc6dd', 'center', 700);
+    const t = state.telemetry;
+    text(ctx, t
+      ? `SPEED ${t.speed} · CURL ${t.curl} px/s² · TRAVEL LEFT ~${t.travelLeft}px` +
+        (t.sweeping ? ' · SWEEP: −58% CURL, +43% TRAVEL' : '')
+      : (state.message || ''), VIEW.width / 2, y + 62, 16, '#9fc6dd', 'center', 700);
     return;
   }
   if (state.phase !== 'aim') {
@@ -447,7 +501,26 @@ function drawControlBar(ctx, state) {
     });
   });
   const call = SHOT_TYPES.find((s) => s.id === state.shotType);
-  text(ctx, call ? call.blurb : '', 28, y + 68, 15, '#cfe8f5', 'left', 600);
+  // Consequence line: what this call does to the score if it comes off,
+  // read from the live house — tactics change the count, not just the dot.
+  const countingNow = currentScore(state.stones);
+  const consequence = {
+    draw: countingNow.team === 0
+      ? `Land inside theirs and you count ${countingNow.points + 1}.`
+      : 'Stop closest and the count flips to you.',
+    guard: 'Blocks their line — they must curl around or peel it.',
+    takeout: countingNow.team === 1
+      ? `Remove their counter and their ${countingNow.points} becomes 0.`
+      : 'Clears their best stone out of the house.',
+    freeze: 'Touching theirs: a hit now risks promoting your stone.',
+    raise: 'Your front stone promotes into the house — count +1 if it sticks.',
+  }[state.shotType] || '';
+  text(ctx, call ? `${call.blurb} ${consequence}` : '', 28, y + 68, 14, '#cfe8f5', 'left', 600);
+  if (state.shotReport && state.shotReport.team === 0) {
+    const r = state.shotReport;
+    text(ctx, `LAST: weight ${r.weight} · stopped ${r.offset}px from preview · ${r.reason}`,
+      28, y + 88 > VIEW.height - 4 ? VIEW.height - 8 : y + 88, 12, '#ffd94d', 'left', 700);
+  }
 
   // Turn selector: in-turn and out-turn, shown as curl arrows, with the
   // exact aim angle the preview is drawn from.
@@ -505,6 +578,19 @@ function drawPreviewPath(ctx, preview, dotColor, label, labelDy) {
     ctx.fill();
   });
   const end = preview.contact || preview.rest;
+  if (!preview.contact && !preview.removed) {
+    // Landing range: where ±3 weight would stop, so the promise has an
+    // honest margin instead of a single magic point.
+    ctx.beginPath();
+    ctx.ellipse(end.x, end.y, 46, 20, 0, 0, Math.PI * 2);
+    ctx.strokeStyle = dotColor;
+    ctx.globalAlpha = 0.45;
+    ctx.lineWidth = 2;
+    ctx.setLineDash([4, 6]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.globalAlpha = 1;
+  }
   // Ghost stone at the endpoint: where this future leaves the rock.
   ctx.beginPath();
   ctx.arc(end.x, end.y, SHEET.stoneR, 0, Math.PI * 2);
@@ -828,8 +914,8 @@ function drawSummary(ctx, state) {
   drawScoreboard(ctx, state);
   const { match } = state;
   const won = match.winner === 0;
-  const cx = 460;
-  panel(ctx, 140, 150, 640, 540);
+  const cx = 430;
+  panel(ctx, 110, 150, 640, 540);
   if (won) drawLanternTrophy(ctx, cx - 238, 212);
   text(ctx, won ? 'LANTERNS WIN' : `${TEAMS[1].name} WIN`,
     cx + (won ? 24 : 0), 212, 46, won ? '#b8860b' : INK, 'center', 900);
@@ -841,7 +927,14 @@ function drawSummary(ctx, state) {
     : `vs ${RIVALS[match.rivalIndex].name} · ${RIVALS[match.rivalIndex].tier}`,
     cx, 300, 17, '#47657a', 'center', 700);
   drawMiniScoreGrid(ctx, state, cx, 356);
-  text(ctx, '● = held the hammer that end · steals in ends 3 and 4',
+  const stealEnds = match.endScores
+    .map((rec, i) => {
+      const scorer = rec.points[0] > 0 ? 0 : rec.points[1] > 0 ? 1 : -1;
+      return scorer >= 0 && scorer !== rec.hammer ? i + 1 : null;
+    })
+    .filter((n) => n !== null);
+  text(ctx, '● = held the hammer that end' +
+    (stealEnds.length ? ` · steals in end${stealEnds.length > 1 ? 's' : ''} ${stealEnds.join(' and ')}` : ''),
     cx, 428, 13, '#7b97a8', 'center', 600);
 
   const stats = [
@@ -934,8 +1027,29 @@ export function drawScene(ctx, state, time) {
     drawStone(ctx, stone, {
       counting: counterIds.has(stone.id),
       badge: counterIds.get(stone.id),
+      live: stone.moving && stone.delivered,
       time,
     });
+  }
+  // Predicted vs actual markers for the last delivery.
+  if (state.shotReport) {
+    const r = state.shotReport;
+    ctx.beginPath();
+    ctx.arc(r.predicted.x, r.predicted.y, SHEET.stoneR + 3, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(14,77,115,0.85)';
+    ctx.lineWidth = 2.5;
+    ctx.setLineDash([6, 5]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    text(ctx, 'PREDICTED', r.predicted.x, r.predicted.y - SHEET.stoneR - 14, 11,
+      '#0e4d73', 'center', 900);
+    ctx.beginPath();
+    ctx.arc(r.actual.x, r.actual.y, SHEET.stoneR + 7, 0, Math.PI * 2);
+    ctx.strokeStyle = '#2e9e6b';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+    text(ctx, 'ACTUAL', r.actual.x, r.actual.y + SHEET.stoneR + 18, 11,
+      '#1d6b45', 'center', 900);
   }
   for (const sweeper of state.sweepers) {
     drawSweeper(ctx, sweeper, state.deliveredTeam, state.sweeping);

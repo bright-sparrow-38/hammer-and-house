@@ -7,6 +7,21 @@ import { ICE, SHEET } from './config.js';
 
 let nextStoneId = 1;
 
+// Ice condition for the current end: 1.00 is the reference sheet, below
+// that the ice runs fast (less friction), above it slow and grippy. The
+// factor multiplies friction in every step, so the HUD number, the aim
+// preview and the delivered stone all agree about the ice.
+let iceFactor = 1;
+export function setIceFactor(factor) {
+  iceFactor = Math.max(0.85, Math.min(1.15, factor));
+}
+export function getIceFactor() {
+  return iceFactor;
+}
+export function effectiveFriction(sweeping = false) {
+  return ICE.friction * iceFactor * (sweeping ? ICE.sweepFriction : 1);
+}
+
 export function makeStone(team, x, y) {
   return {
     id: nextStoneId++,
@@ -32,7 +47,7 @@ export function distanceToButton(stone) {
 
 // Curl acceleration for a stone at this speed: gentle at release, strongest
 // as the stone dies. Sweeping straightens the line by shrinking it.
-function curlAccel(stone, sweeping) {
+export function curlAccel(stone, sweeping) {
   if (stone.spin === 0) return 0;
   const speed = speedOf(stone);
   const late = Math.min(1, Math.max(0.22, 1.18 - speed / 620));
@@ -60,7 +75,7 @@ export function stepStones(stones, dt, sweepingId = -1) {
         stone.vx += px * curl * h;
         stone.vy += py * curl * h;
         // Friction opposes travel and never reverses it.
-        const friction = ICE.friction * (sweeping ? ICE.sweepFriction : 1);
+        const friction = effectiveFriction(sweeping);
         const newSpeed = Math.max(0, speedOf(stone) - friction * h);
         if (newSpeed < ICE.stopSpeed && !willCollide(stones, stone)) {
           stone.vx = 0; stone.vy = 0; stone.moving = false; stone.spin = 0;
@@ -125,6 +140,8 @@ function collide(stones, events) {
       const relNormal = (a.vx - b.vx) * nx + (a.vy - b.vy) * ny;
       if (relNormal <= 0) continue; // already parting
       const impulse = (relNormal * (1 + ICE.restitution)) / 2;
+      const aBefore = { vx: a.vx, vy: a.vy };
+      const bBefore = { vx: b.vx, vy: b.vy };
       a.vx -= impulse * nx; a.vy -= impulse * ny;
       b.vx += impulse * nx; b.vy += impulse * ny;
       a.moving = speedOf(a) >= ICE.stopSpeed;
@@ -132,7 +149,12 @@ function collide(stones, events) {
       if (b.moving && b.spin === 0) b.spin = a.spin * 0.4;
       a.touched = true;
       b.touched = true;
-      events.push({ a, b, impact: relNormal });
+      events.push({
+        a, b, impact: relNormal,
+        aBefore, bBefore,
+        aAfter: { vx: a.vx, vy: a.vy },
+        bAfter: { vx: b.vx, vy: b.vy },
+      });
     }
   }
 }

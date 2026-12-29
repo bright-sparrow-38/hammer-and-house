@@ -4,10 +4,10 @@
 // adds human error scaled by her ladder tier. She also sweeps her own stone
 // when it is dying short of the call.
 
-import { ICE, SHEET, WEIGHT } from './config.js';
+import { MATCH, SHEET, WEIGHT } from './config.js';
 import { gaussian } from './rng.js';
-import { currentScore, inFreeGuardZone, inHouse } from './rules.js';
-import { distanceToButton } from './physics.js';
+import { currentScore, inFreeGuardZone } from './rules.js';
+import { effectiveFriction, getIceFactor } from './physics.js';
 import { previewPath } from './preview.js';
 
 // Decide the call. `smarts` gates the tactical options: a club skip mostly
@@ -17,9 +17,39 @@ export function chooseCall(stones, match, rival, rng) {
   const score = currentScore(stones);
   const myCounters = score.team === me ? score.counters : [];
   const theirCounters = score.team === 0 ? score.counters : [];
-  const stonesLeft = 16 - match.stonesThrown;
+  const stonesLeft = MATCH.stonesPerEnd * 2 - match.stonesThrown;
   const lastStone = stonesLeft === 1;
   const clever = rng() < rival.smarts;
+  // Situational reading: match score, end, hammer and stones left set the
+  // risk appetite. Behind late she attacks; ahead late she protects; with
+  // hammer she plays for two, without it she hunts the steal.
+  const diff = match.score[me] - match.score[0];
+  const lateMatch = match.end >= 5;
+  const desperate = lateMatch && diff < 0;
+  const protecting = lateMatch && diff > 0;
+  const myGuards = stones.filter((s) => s.team === me && inFreeGuardZone(s));
+  const theirGuards = stones.filter((s) => s.team === 0 && inFreeGuardZone(s));
+
+  if (clever && desperate && theirCounters.length > 0) {
+    return { type: 'takeout', target: theirCounters[0], reason: 'behind late: attack' };
+  }
+  if (clever && protecting && myCounters.length > 0 && stonesLeft > 2 &&
+      !myGuards.some((s) => Math.abs(s.y - SHEET.centerY) < 46)) {
+    return { type: 'guard', target: myCounters[0], reason: 'ahead late: protect' };
+  }
+  if (clever && match.hammer !== me && stonesLeft <= 5 &&
+      score.team !== me && theirCounters.length === 0) {
+    return { type: 'draw', target: null, reason: 'no hammer: hunt the steal' };
+  }
+  if (clever && myGuards.length > 0 && theirCounters.length > 0 &&
+      stonesLeft <= 6 && match.stonesThrown > 5) {
+    // Promote her own guard into the house to out-count theirs.
+    return { type: 'raise', target: myGuards[0], reason: 'raise the guard in' };
+  }
+  if (clever && match.hammer === me && myCounters.length === 1 &&
+      stonesLeft >= 3 && theirGuards.length === 0) {
+    return { type: 'draw', target: null, reason: 'hammer: play for two' };
+  }
 
   if (clever && theirCounters.length > 0) {
     const target = theirCounters[0];
@@ -77,13 +107,13 @@ export function planDelivery(stones, call, rival, rng) {
     case 'takeout': {
       aim = { x: call.target.x, y: call.target.y };
       const dist = Math.hypot(aim.x - hack.x, aim.y - hack.y);
-      speed = WEIGHT.speedToStopAt(dist + 300); // arrive with authority
+      speed = WEIGHT.speedToStopAt(dist + 300, getIceFactor()); // arrive with authority
       break;
     }
     case 'raise': {
       aim = { x: call.target.x, y: call.target.y };
       const dist = Math.hypot(aim.x - hack.x, aim.y - hack.y);
-      speed = WEIGHT.speedToStopAt(dist + 130);
+      speed = WEIGHT.speedToStopAt(dist + 130, getIceFactor());
       break;
     }
     default: { // draw: a spot in the house, favouring the button and sides
@@ -101,7 +131,7 @@ export function planDelivery(stones, call, rival, rng) {
   if (stopAt) {
     aim = stopAt;
     const dist = Math.hypot(stopAt.x - hack.x, stopAt.y - hack.y);
-    speed = WEIGHT.speedToStopAt(dist);
+    speed = WEIGHT.speedToStopAt(dist, getIceFactor());
   }
 
   // Pick the turn that bends the stone toward the centre line, then offset
@@ -132,7 +162,7 @@ export function aiWantsSweep(stone, callType) {
   if (!stone || !stone.moving || stone.team !== 1) return false;
   if (callType === 'takeout' || callType === 'raise') return false;
   const speed = Math.hypot(stone.vx, stone.vy);
-  const remaining = (speed * speed) / (2 * ICE.friction);
+  const remaining = (speed * speed) / (2 * effectiveFriction());
   const toHouse = SHEET.houseX - 60 - stone.x;
   if (callType === 'guard') return remaining < (SHEET.hogX + 70 - stone.x);
   return stone.x < SHEET.houseX && remaining < toHouse + 40;
@@ -146,5 +176,3 @@ export function describeCall(call, rivalName) {
   };
   return `${rivalName.split(' ')[0]} ${names[call.type] || 'throws'}.`;
 }
-
-export { inHouse, distanceToButton };

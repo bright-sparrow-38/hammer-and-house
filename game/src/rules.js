@@ -65,10 +65,6 @@ export function teamToThrow(hammerTeam, stonesThrown) {
   return stonesThrown % 2 === 0 ? lead : hammerTeam;
 }
 
-export function stonesLeftInEnd(stonesThrown) {
-  return MATCH.stonesPerEnd * 2 - stonesThrown;
-}
-
 // Hog-line rule: a delivered stone that stops short of fully crossing the
 // far hog line, without touching another stone, is removed from play.
 export function violatesHogLine(stone) {

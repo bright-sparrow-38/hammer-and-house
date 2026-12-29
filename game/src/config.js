@@ -18,7 +18,7 @@ export const SHEET = {
   hogX: 768,                // far hog line: a stone must fully cross it
   backX: 1196,              // back line: past it a stone is out
   teeX: 1032,
-  stoneR: 17,
+  stoneR: 19,
 };
 
 // Ice physics. Friction is a constant deceleration, so stopping distance is
@@ -54,8 +54,8 @@ export const WEIGHT = {
     return ((speed - this.minSpeed) / (this.maxSpeed - this.minSpeed)) * 100;
   },
   // Speed that stops a stone after travelling `distance` unswept.
-  speedToStopAt(distance) {
-    return Math.sqrt(2 * ICE.friction * Math.max(0, distance));
+  speedToStopAt(distance, iceFactor = 1) {
+    return Math.sqrt(2 * ICE.friction * iceFactor * Math.max(0, distance));
   },
   labelFor(weight) {
     if (weight < 33) return 'GUARD WEIGHT';

@@ -120,6 +120,10 @@ export function stageShot(name) {
       base.brushTrail.push({ x, y: y - 20, angle: 0.03, life: 1 - i / 20 });
       base.brushTrail.push({ x: x - 8, y: y + 22, angle: -0.03, life: 1 - i / 18 });
     }
+    base.iceFactor = 1.0;
+    base.telemetry = {
+      speed: 300, curl: '18.4', travelLeft: 592, sweeping: false, iceFactor: 1.0,
+    };
     base.coverLine = true;
     base.message = 'Brushes up — let it curl home for three!';
     return base;

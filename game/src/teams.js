@@ -42,8 +42,6 @@ export const RIVALS = [
   },
 ];
 
-export const DIFFICULTY_LABEL = ['CLUB', 'REGIONAL', 'NATIONAL', 'WORLD'];
-
 // Boards around the sheet: original sponsors for an original rink.
 export const BOARDS = [
   'LANTERN ICE CLUB', 'PEBBLE & SONS GRANITE', 'SWEEP HARDER',

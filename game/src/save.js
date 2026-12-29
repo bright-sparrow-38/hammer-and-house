@@ -22,7 +22,32 @@ export function loadCareer() {
     const raw = localStorage.getItem(KEY);
     if (!raw) return freshCareer();
     const parsed = JSON.parse(raw);
-    return { ...freshCareer(), ...parsed, daily: parsed.daily || {} };
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return freshCareer();
+    }
+    // Validate every field: a corrupted or hand-edited save must never
+    // produce impossible career numbers on screen.
+    const career = freshCareer();
+    const count = (value, max = 100000) =>
+      Number.isFinite(value) ? Math.max(0, Math.min(max, Math.floor(value))) : 0;
+    career.ladder = count(parsed.ladder, 3);
+    career.champion = parsed.champion === true;
+    career.matches = count(parsed.matches);
+    career.wins = Math.min(career.matches, count(parsed.wins));
+    career.steals = count(parsed.steals);
+    career.bestEnd = count(parsed.bestEnd, 8);
+    career.stonesThrown = count(parsed.stonesThrown, 1000000);
+    career.takeouts = count(parsed.takeouts);
+    if (parsed.daily && typeof parsed.daily === 'object' && !Array.isArray(parsed.daily)) {
+      for (const [key, entry] of Object.entries(parsed.daily)) {
+        if (/^\d{8}$/.test(key) && entry && typeof entry === 'object' &&
+            Array.isArray(entry.score) && entry.score.length === 2 &&
+            entry.score.every((n) => Number.isFinite(n) && n >= 0 && n <= 99)) {
+          career.daily[key] = { won: entry.won === true, score: [...entry.score] };
+        }
+      }
+    }
+    return career;
   } catch {
     return freshCareer();
   }
