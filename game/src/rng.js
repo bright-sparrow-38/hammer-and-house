@@ -23,13 +23,22 @@ export function gaussian(rng, spread) {
   return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v) * spread;
 }
 
-// Today's challenge seed: same for everyone, changes at midnight local time.
+// The daily challenge runs on the UTC calendar: seed, label, save key and
+// streak all derive from the same UTC date, so every player on Earth is
+// dealt the same ice at the same moment, whatever their local midnight
+// is doing. One function owns the date arithmetic; the rest format it.
 export function dailySeed(date = new Date()) {
-  return date.getFullYear() * 10000 + (date.getMonth() + 1) * 100 + date.getDate();
+  return date.getUTCFullYear() * 10000 +
+    (date.getUTCMonth() + 1) * 100 + date.getUTCDate();
+}
+
+// The save-file key for a day: the seed itself, as an 8-digit string.
+export function dailyKey(date = new Date()) {
+  return String(dailySeed(date));
 }
 
 export function dailyLabel(date = new Date()) {
   const months = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN',
     'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
-  return `${date.getDate()} ${months[date.getMonth()]} ${date.getFullYear()}`;
+  return `${date.getUTCDate()} ${months[date.getUTCMonth()]} ${date.getUTCFullYear()}`;
 }

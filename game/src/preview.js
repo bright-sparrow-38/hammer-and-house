@@ -1,38 +1,84 @@
-// preview.js — the aim-preview ghost. Simulates a delivery on a cloned
-// sheet with the real physics step, twice over if asked: once left alone
-// (the curl has its way) and once swept the whole way (farther, straighter).
-// The dotted lines the player plans with are the lines the stone will
-// really take; the polyline stops at first contact, promising a line,
-// not a prophecy.
+// preview.js — the aim-preview ghost and the full shot simulation behind
+// it. Both run a delivery on a cloned sheet with the real physics step
+// and the caller's explicit physics context: previewPath stops its
+// polyline at first contact, promising a line, not a prophecy;
+// simulateShot plays the delivery out to rest so the AI can score the
+// position it would actually leave. The ghost carries a reserved id —
+// aiming never consumes a real stone's id.
 
 import { SHEET } from './config.js';
-import { makeStone, stepStones } from './physics.js';
+import { makeGhostStone, makePhysicsContext, stepStones } from './physics.js';
 
-export function previewPath(stones, team, angle, speed, spin, sweeping = false) {
-  const ghost = makeStone(team, SHEET.hackX, SHEET.centerY);
+function ghostField(stones, team, angle, speed, spin) {
+  const ghost = makeGhostStone(team, SHEET.hackX, SHEET.centerY);
   ghost.vx = Math.cos(angle) * speed;
   ghost.vy = Math.sin(angle) * speed;
   ghost.spin = spin;
   ghost.moving = true;
   ghost.delivered = true;
   const clones = stones.filter((s) => !s.removed).map((s) => ({ ...s }));
-  const field = [...clones, ghost];
+  return { ghost, field: [...clones, ghost] };
+}
+
+function contextOf(context) {
+  // A fresh accumulator per simulation: the caller's context supplies the
+  // ice, never its leftover frame time.
+  const iceFactor = context && typeof context === 'object'
+    ? context.iceFactor
+    : (typeof context === 'number' ? context : 1);
+  return makePhysicsContext(iceFactor);
+}
+
+export function previewPath(stones, team, angle, speed, spin,
+    sweeping = false, context = 1) {
+  const { ghost, field } = ghostField(stones, team, angle, speed, spin);
+  const ctx = contextOf(context);
   const points = [{ x: ghost.x, y: ghost.y }];
   let contact = null;
   for (let t = 0; t < 14 && ghost.moving && !ghost.removed; t += 1 / 60) {
-    const events = stepStones(field, 1 / 60, sweeping ? ghost.id : -1);
+    const events = stepStones(field, 1 / 60, sweeping ? ghost.id : -1, ctx);
     if (events.length > 0 && !contact) {
       const other = events[0].a === ghost ? events[0].b : events[0].a;
       contact = { x: ghost.x, y: ghost.y, hit: other };
       points.push({ x: ghost.x, y: ghost.y });
       break;
     }
-    if (points.length === 0 ||
-        Math.hypot(ghost.x - points[points.length - 1].x,
+    if (Math.hypot(ghost.x - points[points.length - 1].x,
                    ghost.y - points[points.length - 1].y) > 16) {
       points.push({ x: ghost.x, y: ghost.y });
     }
   }
   points.push({ x: ghost.x, y: ghost.y });
   return { points, rest: { x: ghost.x, y: ghost.y }, contact, removed: ghost.removed };
+}
+
+// Play a whole delivery out on clones: collisions, roll-outs and the
+// final resting position of every stone, exactly as the live step would
+// leave them. The AI's solveShot scores candidates with this; the live
+// game never reads it, so it cannot disturb the match.
+export function simulateShot(stones, team, angle, speed, spin,
+    sweeping = false, context = 1) {
+  const { ghost, field } = ghostField(stones, team, angle, speed, spin);
+  const ctx = contextOf(context);
+  let contact = null;
+  let collisions = 0;
+  // Frame grouping only: the fixed 1/240 s substeps inside stepStones are
+  // identical whatever dt carries them, so 1/20 s frames give the same
+  // resting state with a third of the loop overhead.
+  for (let t = 0; t < 20 && field.some((s) => s.moving && !s.removed); t += 1 / 20) {
+    const events = stepStones(field, 1 / 20, sweeping ? ghost.id : -1, ctx);
+    collisions += events.length;
+    if (events.length > 0 && !contact) {
+      const other = events[0].a === ghost ? events[0].b : events[0].a;
+      contact = { x: ghost.x, y: ghost.y, hit: other };
+    }
+  }
+  return {
+    stones: field,
+    ghost,
+    rest: { x: ghost.x, y: ghost.y },
+    contact,
+    collisions,
+    removed: ghost.removed,
+  };
 }

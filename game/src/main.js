@@ -1,27 +1,17 @@
-// main.js — the match director. Owns the state, the clock, the mouse and
-// the turn order; delegates ice to physics.js, scoring to rules.js, the
-// opposing skip to ai.js and every pixel to render.js.
+// main.js — the shell: owns the one authoritative state, the clock and
+// the mouse/keyboard, and routes button activations. Match flow lives
+// in match-controller.js, ice in physics.js, scoring in rules.js, the
+// opposing skip in ai.js and every pixel in the render modules.
 
-import { MATCH, SHEET, VIEW, WEIGHT } from './config.js';
-import { RIVALS, TEAMS } from './teams.js';
+import { SHEET, VIEW } from './config.js';
 import { SHOT_TYPES } from './calls.js';
-import {
-  anyMoving, curlAccel, effectiveFriction, getIceFactor, makeStone,
-  setIceFactor, speedOf, stepStones,
-} from './physics.js';
-import { previewPath } from './preview.js';
-import {
-  currentScore, freeGuardViolation, newMatch, recordEnd, settleEnd,
-  teamToThrow, violatesHogLine,
-} from './rules.js';
-import { aiWantsSweep, chooseCall, describeCall, planDelivery } from './ai.js';
-import {
-  collisionSound, crowdSound, releaseSound, slideSound, sweepSound,
-  uiClick, unlockAudio,
-} from './audio.js';
-import { loadCareer, recordMatch, saveCareer } from './save.js';
-import { dailyLabel, dailySeed, makeRng } from './rng.js';
+import { makePhysicsContext } from './physics.js';
+import { newMatch } from './rules.js';
+import { uiClick, unlockAudio } from './audio.js';
+import { loadCareer } from './save.js';
+import { dailyLabel, makeRng } from './rng.js';
 import { drawScene } from './render.js';
+import { createMatchController } from './match-controller.js';
 import { stageShot } from './staging.js';
 
 const canvas = document.getElementById('game');
@@ -29,11 +19,12 @@ const ctx = canvas.getContext('2d');
 const statusEl = document.getElementById('status');
 const params = new URLSearchParams(location.search);
 
+const career = loadCareer();
 const state = {
   screen: 'menu',
   phase: 'aim',
-  career: loadCareer(),
-  selectedRival: Math.min(loadCareer().ladder, 3),
+  career,
+  selectedRival: Math.min(career.ladder, 3),
   dailyLabel: dailyLabel(),
   match: newMatch(0),
   stones: [],
@@ -44,6 +35,7 @@ const state = {
   weight: 36,
   aimAngle: 0,
   preview: null,
+  previewSwept: null,
   message: '',
   subMessage: '',
   banner: '',
@@ -51,31 +43,28 @@ const state = {
   deliveredTeam: 0,
   deliveredStone: null,
   sweeping: false,
+  sweepHeld: false,
   lastEnd: null,
   hit: [],
   rng: makeRng(Date.now() % 2147483647),
   aiTimer: 0,
   aiCall: null,
+  aiCallType: null,
+  aiSweepPlan: false,
   fgzSnapshot: null,
   opponentsBefore: 0,
   recorded: false,
+  saveWarned: false,
   dailyKey: null,
   trailTimer: 0,
   time: 0,
-  iceFactor: 1,
+  physics: makePhysicsContext(1), // the one ice-condition source
   telemetry: null,      // live speed / curl / travel while a stone runs
   shotReport: null,     // predicted vs actual, filled when a stone stops
   deliveryPlan: null,   // what the preview promised at release
   sweepSeconds: 0,
   collisionCount: 0,
 };
-
-// Screenshot staging: ?shot=play|aim|codex|clear freezes one honest scene.
-const shotName = params.get('shot');
-if (shotName) {
-  Object.assign(state, stageShot(shotName));
-  if (state.phase === 'aim' && state.screen === 'play') refreshPreview();
-}
 
 function say(message, sub = '') {
   state.message = message;
@@ -88,258 +77,18 @@ function banner(message, seconds = 2.6) {
   state.bannerUntil = state.time + seconds;
 }
 
-function refreshPreview() {
-  // Both futures: left alone the curl bends it; swept it runs farther and
-  // straighter. The player picks which one happens after release.
-  const speed = WEIGHT.speedFor(state.weight);
-  state.preview = previewPath(state.stones, 0, state.aimAngle, speed, state.spin, false);
-  state.previewSwept = previewPath(state.stones, 0, state.aimAngle, speed, state.spin, true);
-}
+const controller = createMatchController(state, { say, banner });
+const {
+  refreshPreview, startMatch, beginEnd, finishMatch, update,
+  chooseShot, playerDeliver,
+} = controller;
 
-// ---- match flow -------------------------------------------------------------
-
-function startMatch(rivalIndex, daily = false) {
-  state.match = newMatch(rivalIndex, daily);
-  state.dailyKey = daily ? String(dailySeed()) : null;
-  state.rng = daily ? makeRng(dailySeed()) : makeRng((Date.now() % 2147483647) + rivalIndex);
-  state.stones = [];
-  state.brushTrail = [];
-  state.sweepers = [];
-  state.recorded = false;
-  state.screen = 'play';
-  beginEnd();
-  banner(daily
-    ? `DAILY CHALLENGE — ${RIVALS[rivalIndex].name} has the hammer`
-    : `${TEAMS[0].name} vs ${RIVALS[rivalIndex].team} — they hold the hammer`, 3.2);
-}
-
-function beginEnd() {
-  // The ice changes a little every end — fast early, grippy late — and the
-  // factor is shown on the scoreboard so the player can plan for it.
-  const factor = 0.96 + ((state.match.end * 7) % 5) * 0.02;
-  setIceFactor(factor);
-  state.iceFactor = getIceFactor();
-  state.shotReport = null;
-  state.stones = [];
-  state.brushTrail = [];
-  state.sweepers = [];
-  state.deliveredStone = null;
-  state.match.stonesThrown = 0;
-  nextThrow();
-}
-
-function nextThrow() {
-  const team = teamToThrow(state.match.hammer, state.match.stonesThrown);
-  state.deliveredTeam = team;
-  if (team === 0) {
-    state.phase = 'aim';
-    const call = SHOT_TYPES.find((s) => s.id === state.shotType);
-    if (call) state.weight = call.weight;
-    state.aimAngle = 0;
-    refreshPreview();
-    const left = MATCH.stonesPerEnd * 2 - state.match.stonesThrown;
-    say(left === 1 ? 'Hammer stone. The end is yours to win.'
-      : 'Your stone — aim, set the weight, deliver.');
-  } else {
-    state.phase = 'aiWait';
-    state.aiTimer = 1.0;
-    const rival = RIVALS[state.match.rivalIndex];
-    state.aiCall = chooseCall(state.stones, state.match, rival, state.rng);
-    say(describeCall(state.aiCall, rival.name),
-      `${rival.team} · stone ${state.match.stonesThrown + 1} of ${MATCH.stonesPerEnd * 2}`);
-  }
-}
-
-function deliver(team, angle, speed, spin) {
-  const stone = makeStone(team, SHEET.hackX, SHEET.centerY);
-  stone.vx = Math.cos(angle) * speed;
-  stone.vy = Math.sin(angle) * speed;
-  stone.spin = spin;
-  stone.moving = true;
-  stone.delivered = true;
-  // Snapshot for the free-guard-zone ruling once everything stops.
-  state.fgzSnapshot = state.stones
-    .filter((s) => !s.removed)
-    .map((s) => ({ id: s.id, team: s.team, x: s.x, y: s.y, removed: false }));
-  state.opponentsBefore = state.stones.filter((s) => s.team === 1 && !s.removed).length;
-  // Remember what the preview promised so the result can be explained:
-  // predicted rest (unswept and swept), release weight and turn.
-  const plan = team === 0 && state.preview
-    ? { predicted: state.preview.rest, predictedSwept: state.previewSwept?.rest }
-    : { predicted: previewPath(state.stones, team, angle, speed, spin, false).rest,
-        predictedSwept: previewPath(state.stones, team, angle, speed, spin, true).rest };
-  state.deliveryPlan = {
-    ...plan, team, speed, spin,
-    weight: Math.round(WEIGHT.weightFor(speed)),
-    releaseSpeed: speed,
-  };
-  state.sweepSeconds = 0;
-  state.collisionCount = 0;
-  state.shotReport = null;
-  state.stones.push(stone);
-  state.deliveredStone = stone;
-  state.deliveredTeam = team;
-  state.match.stonesThrown++;
-  state.phase = 'sliding';
-  state.preview = null;
-  releaseSound();
-  if (team === 0) {
-    state.career.stonesThrown++;
-    say('Stone away — hold to sweep it long and straight.');
-  }
-}
-
-function resolveDelivery() {
-  const stone = state.deliveredStone;
-  state.sweeping = false;
-  sweepSound(false);
-  slideSound(0);
-
-  // Free guard zone: an early guard knocked out goes back, thrower removed.
-  if (stone && state.fgzSnapshot) {
-    const violation = freeGuardViolation(
-      state.fgzSnapshot, state.stones, stone, state.match.stonesThrown);
-    if (violation) {
-      const guard = state.stones.find((s) => s.id === violation.guard.id);
-      if (guard) {
-        guard.x = violation.guard.x;
-        guard.y = violation.guard.y;
-        guard.vx = 0; guard.vy = 0;
-        guard.removed = false; guard.moving = false;
-      }
-      stone.removed = true;
-      banner('FREE GUARD ZONE — guard replaced, thrown stone removed', 3.4);
-    }
-  }
-  // Hog line: short and untouched means out.
-  if (stone && violatesHogLine(stone)) {
-    stone.removed = true;
-    banner('HOGGED — short of the hog line, stone removed', 3);
-  }
-  if (stone && stone.team === 0) {
-    const opponentsNow = state.stones.filter((s) => s.team === 1 && !s.removed).length;
-    if (opponentsNow < state.opponentsBefore) {
-      state.career.takeouts += state.opponentsBefore - opponentsNow;
-      saveCareer(state.career);
-    }
-  }
-  // Predicted vs actual: where the preview said it would stop, where it
-  // stopped, and why — sweep time, contact, or the curl doing its work.
-  if (stone && state.deliveryPlan) {
-    const plan = state.deliveryPlan;
-    const actual = { x: stone.x, y: stone.y };
-    const offset = Math.hypot(actual.x - plan.predicted.x, actual.y - plan.predicted.y);
-    const reasons = [];
-    if (state.collisionCount > 0) reasons.push(`${state.collisionCount} contact${state.collisionCount > 1 ? 's' : ''} moved it`);
-    if (state.sweepSeconds > 0.4) reasons.push(`swept ${state.sweepSeconds.toFixed(1)}s: farther, straighter`);
-    if (stone.removed) reasons.push('out of play');
-    if (reasons.length === 0) reasons.push(offset < 24 ? 'on the preview line' : 'curl took it off line');
-    state.shotReport = {
-      team: plan.team, weight: plan.weight,
-      predicted: plan.predicted, predictedSwept: plan.predictedSwept,
-      actual, offset: Math.round(offset),
-      sweepSeconds: state.sweepSeconds,
-      collisions: state.collisionCount,
-      reason: reasons.join(' · '),
-    };
-  }
-  state.telemetry = null;
-  state.stones = state.stones.filter((s) => !s.removed);
-  state.deliveredStone = null;
-  state.sweepers = [];
-
-  if (state.match.stonesThrown >= MATCH.stonesPerEnd * 2) {
-    const result = settleEnd(state.stones, state.match.hammer);
-    state.lastEnd = result;
-    recordEnd(state.match, result);
-    state.phase = 'endSummary';
-    crowdSound(result.scoringTeam === 0);
-    say(result.blank ? 'Blank end — hammer stays.'
-      : `${TEAMS[result.scoringTeam].name} score ${result.points}` +
-        (result.steal ? ' — a steal!' : '.'));
-  } else {
-    const counting = currentScore(state.stones);
-    if (counting.team >= 0) {
-      banner(`${TEAMS[counting.team].name} counting ${counting.points}`, 1.6);
-    }
-    nextThrow();
-  }
-}
-
-function finishMatch() {
-  if (!state.recorded) {
-    recordMatch(state.career, state.match, state.dailyKey);
-    state.recorded = true;
-  }
-  state.screen = 'summary';
-  state.phase = 'matchOver';
-}
-
-// ---- per-frame update ---------------------------------------------------------
-
-function update(dt) {
-  state.time += dt;
-  if (state.banner && state.time > state.bannerUntil) state.banner = '';
-  for (const mark of state.brushTrail) mark.life -= dt * 0.16;
-  state.brushTrail = state.brushTrail.filter((m) => m.life > 0);
-
-  if (state.phase === 'aiWait') {
-    state.aiTimer -= dt;
-    if (state.aiTimer <= 0) {
-      const rival = RIVALS[state.match.rivalIndex];
-      const plan = planDelivery(state.stones, state.aiCall, rival, state.rng);
-      state.aiCallType = plan.call;
-      deliver(1, plan.angle, plan.speed, plan.spin);
-    }
-  }
-
-  if (state.phase === 'sliding' && state.deliveredStone) {
-    const stone = state.deliveredStone;
-    const wantSweep = stone.team === 0
-      ? state.sweepHeld
-      : aiWantsSweep(stone, state.aiCallType || 'draw');
-    state.sweeping = Boolean(wantSweep && stone.moving && !stone.removed);
-    sweepSound(state.sweeping);
-
-    if (state.sweeping) state.sweepSeconds += dt;
-    const events = stepStones(state.stones, dt, state.sweeping ? stone.id : -1);
-    state.collisionCount += events.length;
-    for (const e of events) collisionSound(e.impact);
-    // Live telemetry: the numbers on screen are the numbers in the step.
-    const speed = speedOf(stone);
-    state.telemetry = {
-      speed: Math.round(speed),
-      curl: Math.abs(curlAccel(stone, state.sweeping)).toFixed(1),
-      travelLeft: Math.round((speed * speed) / (2 * effectiveFriction(state.sweeping))),
-      sweeping: state.sweeping,
-      iceFactor: state.iceFactor,
-    };
-    const fastest = Math.max(0, ...state.stones.map(speedOf));
-    slideSound(fastest);
-
-    // Sweepers run with the stone, brushes down when sweeping.
-    if (stone.moving && !stone.removed) {
-      state.sweepers = [-1, 1].map((side, i) => ({
-        x: stone.x + 26,
-        y: stone.y + side * 42,
-        side,
-        phase: state.time + i * 0.7,
-      }));
-      if (state.sweeping) {
-        state.trailTimer -= dt;
-        if (state.trailTimer <= 0) {
-          state.trailTimer = 0.045;
-          state.brushTrail.push(
-            { x: stone.x + 24, y: stone.y - 20, angle: 0.05, life: 1 },
-            { x: stone.x + 18, y: stone.y + 22, angle: -0.04, life: 1 });
-          if (state.brushTrail.length > 220) {
-            state.brushTrail.splice(0, state.brushTrail.length - 220);
-          }
-        }
-      }
-    }
-    if (!anyMoving(state.stones)) resolveDelivery();
-  }
+// Screenshot staging: ?shot=play|aim|codex|clear replays one fixed
+// delivery deterministically (see staging.js) and freezes the result.
+const shotName = params.get('shot');
+if (shotName) {
+  Object.assign(state, stageShot(shotName));
+  if (state.phase === 'aim' && state.screen === 'play') refreshPreview();
 }
 
 // ---- input --------------------------------------------------------------------
@@ -377,7 +126,6 @@ function hitAt(point) {
   return null;
 }
 
-state.sweepHeld = false;
 let draggingWeight = false;
 
 canvas.addEventListener('pointermove', (event) => {
@@ -449,17 +197,6 @@ addEventListener('keydown', (event) => {
 addEventListener('keyup', (event) => {
   if (event.key === ' ') state.sweepHeld = false;
 });
-
-function chooseShot(id) {
-  state.shotType = id;
-  const call = SHOT_TYPES.find((s) => s.id === id);
-  if (call) state.weight = call.weight;
-  refreshPreview();
-}
-
-function playerDeliver() {
-  deliver(0, state.aimAngle, WEIGHT.speedFor(state.weight), state.spin);
-}
 
 function activate(id, point) {
   uiClick();

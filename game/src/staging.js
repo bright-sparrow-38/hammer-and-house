@@ -1,13 +1,40 @@
-// staging.js — deterministic staging scenes for the entry screenshots. One
-// story across all four frames: end six of six, Lanterns leading Frostbite
-// 5–4, hammer stone in hand, counting two with a draw for three on. The
-// same numbers appear on the scoreboard, the codex ladder and the final
-// grid: steals in the third and fourth (hammer retained after a steal),
-// 8–4 final.
+// staging.js — deterministic screenshot scenes for the entry, built by
+// replay, not by posing. This is a screenshot fixture: it is never read
+// by the live match logic, and nothing in it claims to be a real player's
+// history. What it does claim is checkable — the cover's running stone,
+// brush trail and telemetry, and the final frame's resting stone and
+// score, all come from actually delivering the hammer stone through the
+// game's own physics step under fixed inputs, then reading the state.
+//
+// One story across all four frames: end six of six, Lanterns leading
+// Frostbite 5–4, hammer stone in hand, counting two with a draw for
+// three on. The same numbers appear on the scoreboard, the codex ladder
+// and the final grid: steals in the third and fourth (hammer retained
+// after a steal), 8–4 final.
 
-import { SHEET } from './config.js';
-import { makeStone } from './physics.js';
-import { newMatch } from './rules.js';
+import { SHEET, WEIGHT } from './config.js';
+import {
+  curlAccel, effectiveFriction, makePhysicsContext, makeStone,
+  speedOf, stepStones,
+} from './physics.js';
+import { newMatch, recordEnd, settleEnd } from './rules.js';
+import { dailyLabel, makeRng } from './rng.js';
+
+// The fixed replay inputs: one seed, one delivery, one sweeping window,
+// one capture point. Angle and weight are the aim frame's own settings,
+// so the preview the player sees and the stone the cover shows are the
+// same throw: swept through the middle of the sheet for distance, then
+// brushes up so the curl can bring it home for three.
+export const REPLAY = {
+  seed: 20261229,
+  angle: -0.15,
+  weight: 33,
+  spin: 1,
+  iceFactor: 1,
+  sweepFromX: 520,   // brushes down here…
+  sweepUntilX: 680,  // …and up again here, just before the capture
+  captureX: 688,     // the cover frame freezes the replay at this x
+};
 
 function placed(team, x, y, angle = 0.4) {
   const stone = makeStone(team, x, y);
@@ -16,7 +43,9 @@ function placed(team, x, y, angle = 0.4) {
 }
 
 // The house as the last end found it: Lanterns counting two, a Frostbite
-// stone biting the 4-foot, guards up front on both sides.
+// stone biting the 4-foot, guards up front on both sides. This layout is
+// the fixture's starting position; everything that moves after it is
+// simulated.
 function houseStones() {
   const hx = SHEET.houseX;
   const hy = SHEET.houseY;
@@ -68,14 +97,104 @@ function careerSoFar() {
   };
 }
 
+// Deliver the hammer stone for real and step the physics at 60 Hz,
+// sweeping inside the fixed window, laying brush-trail marks the way
+// the live game does. With `capture` the replay freezes the first frame
+// the stone crosses the capture line and also traces where the unswept
+// remainder of the throw will go; without it, the throw plays out to
+// rest. Every number returned is read off the simulated state.
+export function replayHammerShot(capture = false) {
+  const rng = makeRng(REPLAY.seed);
+  const physics = makePhysicsContext(REPLAY.iceFactor);
+  const stones = houseStones();
+  const runner = makeStone(0, SHEET.hackX, SHEET.centerY);
+  const speed = WEIGHT.speedFor(REPLAY.weight);
+  runner.vx = Math.cos(REPLAY.angle) * speed;
+  runner.vy = Math.sin(REPLAY.angle) * speed;
+  runner.spin = REPLAY.spin;
+  runner.moving = true;
+  runner.delivered = true;
+  stones.push(runner);
+
+  const brushTrail = [];
+  let trailTimer = 0;
+  let time = 0;
+  let collisions = 0;
+  let sweeping = false;
+  const dt = 1 / 60;
+  while (stones.some((s) => s.moving && !s.removed) && time < 20) {
+    sweeping = runner.moving && !runner.removed &&
+      runner.x >= REPLAY.sweepFromX && runner.x < REPLAY.sweepUntilX;
+    for (const mark of brushTrail) mark.life -= dt * 0.16;
+    const events = stepStones(stones, dt, sweeping ? runner.id : -1, physics);
+    collisions += events.length;
+    time += dt;
+    if (sweeping) {
+      trailTimer -= dt;
+      if (trailTimer <= 0) {
+        trailTimer = 0.045;
+        brushTrail.push(
+          { x: runner.x + 24, y: runner.y - 20, angle: 0.05, life: 1 },
+          { x: runner.x + 18, y: runner.y + 22, angle: -0.04, life: 1 });
+      }
+    }
+    if (capture && runner.x >= REPLAY.captureX) break;
+  }
+  const liveTrail = brushTrail.filter((m) => m.life > 0);
+
+  // Telemetry exactly as the live HUD computes it, from the stone itself.
+  const runnerSpeed = speedOf(runner);
+  const telemetry = {
+    speed: Math.round(runnerSpeed),
+    curl: Math.abs(curlAccel(runner, sweeping)).toFixed(1),
+    travelLeft: Math.round(
+      (runnerSpeed * runnerSpeed) / (2 * effectiveFriction(sweeping, REPLAY.iceFactor))),
+    sweeping,
+    iceFactor: REPLAY.iceFactor,
+  };
+  const sweepers = [-1, 1].map((side, i) => ({
+    x: runner.x + 26,
+    y: runner.y + side * 42,
+    side,
+    phase: time + i * 0.7 + rng() * 0.001,
+  }));
+
+  // Where the throw goes from the capture frame with the brushes up:
+  // clone the field and play it out, so the cover's dashed future is
+  // the simulation's own answer, not a drawn guess.
+  let future = null;
+  if (capture) {
+    const clones = stones.map((s) => ({ ...s }));
+    const ghost = clones.find((s) => s.id === runner.id);
+    const futurePhysics = makePhysicsContext(REPLAY.iceFactor);
+    const points = [{ x: ghost.x, y: ghost.y }];
+    for (let t = 0; t < 20 && clones.some((s) => s.moving && !s.removed); t += dt) {
+      stepStones(clones, dt, -1, futurePhysics);
+      const last = points[points.length - 1];
+      if (Math.hypot(ghost.x - last.x, ghost.y - last.y) > 18) {
+        points.push({ x: ghost.x, y: ghost.y });
+      }
+    }
+    points.push({ x: ghost.x, y: ghost.y });
+    future = { points, rest: { x: ghost.x, y: ghost.y } };
+  }
+
+  return {
+    stones, runner, brushTrail: liveTrail, sweepers, telemetry,
+    sweeping, collisions, time, physics, future,
+    rest: { x: runner.x, y: runner.y },
+  };
+}
+
 export function stageShot(name) {
   const match = matchInSixth();
+  const today = new Date(Date.UTC(2026, 11, 29));
   const base = {
     match,
     career: careerSoFar(),
     selectedRival: 2,
-    dailyLabel: '29 DEC 2026',
-    today: new Date(2026, 11, 29),
+    dailyLabel: dailyLabel(today),
+    today,
     stones: houseStones(),
     brushTrail: [],
     sweepers: [],
@@ -83,47 +202,33 @@ export function stageShot(name) {
     subMessage: '',
     banner: '',
     shotType: 'draw',
-    spin: 1,
-    weight: 35,
-    aimAngle: -0.16,
+    spin: REPLAY.spin,
+    weight: REPLAY.weight,
+    aimAngle: REPLAY.angle,
     deliveredTeam: 0,
     sweeping: false,
     preview: null,
     lastEnd: null,
     hit: [],
+    physics: makePhysicsContext(REPLAY.iceFactor),
   };
 
   if (name === 'play') {
-    // Cover: the hammer stone running, both sweepers scrubbing, brush trail
-    // polished into the ice behind it, house and scoreboard in frame.
-    // On the exact line the aim preview promised: delivered high at
-    // weight 35, swept early for distance, brushes now up so the curl
-    // can bring it home. Runner sits on that preview path at x=688.
-    const runner = placed(0, 688, 368, 1.1);
-    runner.moving = true;
-    runner.delivered = true;
-    runner.spin = 1;
-    runner.vx = 300; runner.vy = 2;
-    base.stones.push(runner);
+    // Cover: the replay frozen as the hammer stone crosses x=688,
+    // brushes just up, polished trail behind it, house and scoreboard
+    // in frame. Position, velocity, trail, sweepers and telemetry are
+    // all read from the simulated state at that frame.
+    const replay = replayHammerShot(true);
+    base.stones = replay.stones;
+    base.brushTrail = replay.brushTrail;
+    base.sweepers = replay.sweepers;
+    base.telemetry = replay.telemetry;
+    base.physics = replay.physics;
+    base.coverFuture = replay.future;
     base.screen = 'play';
     base.phase = 'sliding';
-    base.sweeping = false;
+    base.sweeping = replay.sweeping;
     base.match.stonesThrown = 16;  // the hammer stone, last of the end
-    base.sweepers = [
-      { x: 714, y: 326, side: -1, phase: 0.4 },
-      { x: 714, y: 410, side: 1, phase: 1.1 },
-    ];
-    // The polished trail the early sweeping left, bending with the line.
-    for (let i = 0; i < 18; i++) {
-      const x = 688 - i * 18;
-      const y = 368 + i * 1.1;
-      base.brushTrail.push({ x, y: y - 20, angle: 0.03, life: 1 - i / 20 });
-      base.brushTrail.push({ x: x - 8, y: y + 22, angle: -0.03, life: 1 - i / 18 });
-    }
-    base.iceFactor = 1.0;
-    base.telemetry = {
-      speed: 300, curl: '18.4', travelLeft: 592, sweeping: false, iceFactor: 1.0,
-    };
     base.coverLine = true;
     base.message = 'Brushes up — let it curl home for three!';
     return base;
@@ -131,8 +236,10 @@ export function stageShot(name) {
 
   if (name === 'aim') {
     // Hammer in hand: fifteen stones gone, one red pip left. The preview
-    // shows both futures — no sweep curls in for three, swept all the way
-    // runs straight into the top guard. The skip's call: let it curl.
+    // shows both futures at the replay's own angle and weight — left
+    // alone it dies short in the house, swept all the way it runs
+    // straight into the top guard. The skip's call, and the cover's
+    // throw: sweep the middle, then let it curl.
     base.screen = 'play';
     base.phase = 'aim';
     base.match.stonesThrown = 15;
@@ -148,18 +255,26 @@ export function stageShot(name) {
     return base;
   }
 
-  // clear: the draw curled in for three; the grid tells the whole match.
-  match.endScores.push({ points: [3, 0], hammer: 0, blank: false });
-  match.score = [8, 4];
-  match.bestEnd = [3, 2];
-  match.over = true;
-  match.winner = 0;
+  // Clear: the same replay played out to rest, settled and recorded
+  // through the real rules — the final grid, score and career line are
+  // derived from that result, not written in by hand.
+  const replay = replayHammerShot(false);
+  base.stones = replay.stones.filter((s) => !s.removed);
+  base.physics = replay.physics;
   match.stonesThrown = 16;
-  // The hammer stone where the preview promised: curled in at (976, 417),
-  // third counter, house still visible beside the summary panel.
-  base.stones.push(placed(0, 976, 417, 2.2));
+  const result = settleEnd(base.stones, match.hammer);
+  base.lastEnd = result;
+  recordEnd(match, result);
+  const entering = careerSoFar();
+  base.career = {
+    ...entering,
+    matches: entering.matches + 1,
+    wins: entering.wins + (match.winner === 0 ? 1 : 0),
+    steals: entering.steals + match.steals[0],
+    bestEnd: Math.max(entering.bestEnd, match.bestEnd[0]),
+    stonesThrown: entering.stonesThrown + 1,
+  };
   base.screen = 'summary';
   base.phase = 'matchOver';
-  base.career = { ...careerSoFar(), matches: 15, wins: 10, steals: 8 };
   return base;
 }
