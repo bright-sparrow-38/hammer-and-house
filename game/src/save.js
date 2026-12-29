@@ -1,0 +1,56 @@
+// save.js — career persistence in localStorage: ladder progress, lifetime
+// statistics and the daily-challenge record. One key, one JSON object,
+// versioned so a future build can migrate instead of wiping a career.
+
+const KEY = 'hammer-and-house-v1';
+
+const freshCareer = () => ({
+  version: 1,
+  ladder: 0,            // highest rival unlocked (index into RIVALS)
+  champion: false,
+  matches: 0,
+  wins: 0,
+  steals: 0,            // ends stolen across the career
+  bestEnd: 0,           // most points in one end
+  stonesThrown: 0,
+  takeouts: 0,          // opponent counters removed by your stone
+  daily: {},            // 'YYYYMMDD' -> {won, score:[a,b]}
+});
+
+export function loadCareer() {
+  try {
+    const raw = localStorage.getItem(KEY);
+    if (!raw) return freshCareer();
+    const parsed = JSON.parse(raw);
+    return { ...freshCareer(), ...parsed, daily: parsed.daily || {} };
+  } catch {
+    return freshCareer();
+  }
+}
+
+export function saveCareer(career) {
+  try {
+    localStorage.setItem(KEY, JSON.stringify(career));
+  } catch {
+    // Private mode or a full store: the match goes on, the record does not.
+  }
+}
+
+export function recordMatch(career, match, dailyKey = null) {
+  career.matches++;
+  const won = match.winner === 0;
+  if (won) {
+    career.wins++;
+    if (!match.daily) {
+      career.ladder = Math.max(career.ladder, Math.min(3, match.rivalIndex + 1));
+      if (match.rivalIndex === 3) career.champion = true;
+    }
+  }
+  career.steals += match.steals[0];
+  career.bestEnd = Math.max(career.bestEnd, match.bestEnd[0]);
+  if (dailyKey) {
+    career.daily[dailyKey] = { won, score: [...match.score] };
+  }
+  saveCareer(career);
+  return career;
+}
