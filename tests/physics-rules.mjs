@@ -82,10 +82,23 @@ check('fixed scene rest point holds its baseline',
     `${fast.x.toFixed(1)} vs ${slow.x.toFixed(1)}`);
 }
 
+// Preview and the delivered shot share one physics context: at fast,
+// standard and grippy ice the previewed rest point is where the same
+// delivery actually stops (empty sheet, so no contact truncates either).
+for (const f of [0.85, 1, 1.15]) {
+  const speed = WEIGHT.speedFor(37);
+  const preview = previewPath([], 0, 0, speed, 1, false, f).rest;
+  const delivered = simulateShot([], 0, 0, speed, 1, false, f).rest;
+  check(`preview rest matches delivered rest at ice ${f}`,
+    near(preview.x, delivered.x, 2) && near(preview.y, delivered.y, 2),
+    `${preview.x.toFixed(1)},${preview.y.toFixed(1)} vs `
+    + `${delivered.x.toFixed(1)},${delivered.y.toFixed(1)}`);
+}
+
 // Preview ghosts never consume a real stone id.
 {
   const before = makeStone(0, 0, 0);
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < 100; i++) {
     previewPath([], 0, 0, WEIGHT.speedFor(37), 1, false, 1);
     simulateShot([], 0, 0, WEIGHT.speedFor(37), 1, false, 1);
   }
