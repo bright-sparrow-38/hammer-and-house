@@ -1,5 +1,13 @@
 # Hammer & House
 
+![make.fun](https://make.fun/badge/best-curling-game-20261228-2125.svg)
+![rank](https://make.fun/badge/best-curling-game-20261228-2125/bright-sparrow-38/hammer-and-house/rank.svg)
+![reward](https://make.fun/badge/best-curling-game-20261228-2125/bright-sparrow-38/hammer-and-house/reward.svg)
+
+Entered in the make.fun bounty
+[Make the best curling game](https://make.fun/bounty/best-curling-game-20261228-2125).
+
+
 A complete curling match in the browser: six ends, eight stones a side,
 the hammer changing hands, steals, blanks, extra ends — seen from above
 on a bright arena sheet, hack on the left, house on the right.
