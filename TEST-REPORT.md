@@ -16,10 +16,10 @@ Commands:
   node tests/ai-batch.mjs
   node tests/match-integration.mjs
 Test files: tests/ledger.mjs (27), tests/physics-rules.mjs (44),
-            tests/save-daily.mjs (30), tests/ai-batch.mjs (21),
+            tests/save-daily.mjs (31), tests/ai-batch.mjs (21),
             tests/match-integration.mjs (12)
-Total tests: 134
-Passed: 134
+Total tests: 135
+Passed: 135
 Failed: 0
 Skipped: 0
 Duration: ~19 s for all five files

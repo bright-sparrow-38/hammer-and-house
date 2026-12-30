@@ -10,6 +10,7 @@ import {
   validateCareer,
 } from '../game/src/save.js';
 import { dailyKey, dailyLabel, dailySeed } from '../game/src/rng.js';
+import { createMatchController } from '../game/src/match-controller.js';
 
 let failures = 0;
 let checks = 0;
@@ -203,6 +204,26 @@ check('missing storage loads fresh', loadCareer(null).matches === 0);
   // A late-evening New York instant is already tomorrow in UTC.
   check('streak uses UTC today, not local today',
     dailyStreak(career, new Date('2027-01-01T20:00:00-05:00')) === 3);
+}
+
+// Live match: a player delivery persists the career stone count at once,
+// so reloading mid-match (before recordMatch) keeps the throw.
+{
+  const storage = fakeStorage();
+  globalThis.localStorage = storage;
+  const state = {
+    career: { ...freshCareer(), stonesThrown: 412 },
+    shotType: 'draw', weight: 5, spin: 1, aimAngle: 0, time: 0,
+    banner: '', bannerUntil: 0, trailTimer: 0, sweepHeld: false,
+  };
+  const controller = createMatchController(state,
+    { say: () => {}, banner: () => {} });
+  controller.startMatch(0);
+  controller.playerDeliver();
+  check('player delivery persists career stonesThrown immediately',
+    loadCareer(storage).stonesThrown === 413,
+    `stored=${loadCareer(storage).stonesThrown}`);
+  delete globalThis.localStorage;
 }
 
 if (failures) {

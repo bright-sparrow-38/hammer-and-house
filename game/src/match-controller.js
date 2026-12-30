@@ -131,6 +131,9 @@ export function createMatchController(state, { say, banner }) {
     releaseSound();
     if (team === 0) {
       state.career.stonesThrown++;
+      // Persist on the throw, not at match end: quitting mid-match must
+      // not hand the career count back.
+      if (!saveCareer(state.career).ok) warnSaveFailed();
       say('Stone away — hold to sweep it long and straight.');
     }
   }
