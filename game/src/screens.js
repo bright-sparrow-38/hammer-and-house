@@ -255,18 +255,24 @@ export function drawSummary(ctx, state) {
     : `vs ${RIVALS[match.rivalIndex].name} · ${RIVALS[match.rivalIndex].tier}`,
     cx, 300, 17, '#47657a', 'center', 700);
   drawMiniScoreGrid(ctx, state, cx, 356);
-  const stealEnds = match.endScores
-    .map((rec, i) => {
-      const scorer = rec.points[0] > 0 ? 0 : rec.points[1] > 0 ? 1 : -1;
-      return scorer >= 0 && scorer !== rec.hammer ? i + 1 : null;
-    })
-    .filter((n) => n !== null);
-  text(ctx, '● = held the hammer that end' +
-    (stealEnds.length ? ` · steals in end${stealEnds.length > 1 ? 's' : ''} ${stealEnds.join(' and ')}` : ''),
+  // Steals listed per team: an end is a steal only for the team that
+  // scored it without the hammer, and either side can be that team.
+  const stealEnds = [[], []];
+  match.endScores.forEach((rec, i) => {
+    const scorer = rec.points[0] > 0 ? 0 : rec.points[1] > 0 ? 1 : -1;
+    if (scorer >= 0 && scorer !== rec.hammer) stealEnds[scorer].push(i + 1);
+  });
+  const stealNote = stealEnds
+    .map((ends, team) => ends.length
+      ? `${TEAMS[team].short} steals in end${ends.length > 1 ? 's' : ''} ${ends.join(' and ')}`
+      : null)
+    .filter(Boolean)
+    .join(' · ');
+  text(ctx, '● = held the hammer that end' + (stealNote ? ` · ${stealNote}` : ''),
     cx, 428, 13, '#7b97a8', 'center', 600);
 
   const stats = [
-    ['LAN STEALS', match.steals[0]], ['BEST END', match.bestEnd[0]],
+    ['LAN STEALS', match.steals[0]], ['MATCH BEST END', match.bestEnd[0]],
     ['CAREER WINS', state.career.wins], ['MATCHES', state.career.matches],
   ];
   stats.forEach(([label, value], i) => {
@@ -277,9 +283,20 @@ export function drawSummary(ctx, state) {
     text(ctx, String(value), x, 490, 36, INK, 'center', 900);
     text(ctx, label, x, 524, 12, '#47657a', 'center', 800);
   });
-  if (match.steals[0] > 0) {
+  if (match.steals[0] > 0 && match.endScores.length) {
+    // The last-end clause is read off the final end's own record —
+    // who scored it, how many, and who held the hammer — never assumed
+    // from the match best end, which may have come earlier.
+    const last = match.endScores[match.endScores.length - 1];
+    const lastClause = last.points[0] > 0
+      ? `, then ${last.points[0]} in the last end` +
+        (last.hammer === 0 ? ' with it.' : ' — one more steal.')
+      : last.points[1] > 0
+        ? `, but ${TEAMS[1].short} took ${last.points[1]} in the last end` +
+          (last.hammer === 1 ? ' with it.' : ' on a steal.')
+        : ', and a blanked last end.';
     text(ctx, `Turning point: ${match.steals[0]} steal${match.steals[0] > 1 ? 's' : ''} ` +
-      `without hammer, then ${match.bestEnd[0]} with it in the last end.`,
+      `without hammer${lastClause}`,
       cx, 560, 14, '#47657a', 'center', 700);
   }
   if (won && !match.daily && match.rivalIndex < 3) {

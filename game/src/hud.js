@@ -217,11 +217,17 @@ function drawPreviewPath(ctx, preview, dotColor, label, labelDy) {
     ctx.fill();
   });
   const end = preview.contact || preview.rest;
-  if (!preview.contact && !preview.removed) {
-    // Landing range: where ±3 weight would stop, so the promise has an
-    // honest margin instead of a single magic point.
+  if (!preview.contact && !preview.removed && preview.range) {
+    // Landing range: the ellipse spans the two simulated ±3 weight
+    // rests (preview.range, computed in refreshPreview), centred on
+    // their midpoint and rotated along the span, padded by roughly a
+    // stone radius so both rests sit inside it. Its size is the real
+    // simulated spread, not a fixed decoration.
+    const { lo, hi, span } = preview.range;
     ctx.beginPath();
-    ctx.ellipse(end.x, end.y, 46, 20, 0, 0, Math.PI * 2);
+    ctx.ellipse((lo.x + hi.x) / 2, (lo.y + hi.y) / 2,
+      span / 2 + SHEET.stoneR, SHEET.stoneR + 6,
+      Math.atan2(hi.y - lo.y, hi.x - lo.x), 0, Math.PI * 2);
     ctx.strokeStyle = dotColor;
     ctx.globalAlpha = 0.45;
     ctx.lineWidth = 2;

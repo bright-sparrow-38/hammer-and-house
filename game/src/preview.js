@@ -6,7 +6,7 @@
 // position it would actually leave. The ghost carries a reserved id —
 // aiming never consumes a real stone's id.
 
-import { SHEET } from './config.js';
+import { SHEET, WEIGHT } from './config.js';
 import { makeGhostStone, makePhysicsContext, stepStones } from './physics.js';
 
 function ghostField(stones, team, angle, speed, spin) {
@@ -81,4 +81,20 @@ export function simulateShot(stones, team, angle, speed, spin,
     collisions,
     removed: ghost.removed,
   };
+}
+
+// The honest margin around a promised rest point: the same delivery
+// simulated at weight −3 and weight +3 (clamped to the meter), played
+// out to rest through collisions. The HUD draws its landing-range
+// ellipse from the real span between these two rests, so the margin
+// grows where ±3 weight truly swings the outcome — a guard in the way
+// makes it wide, open ice makes it a long thin band.
+export function landingRange(stones, team, angle, weight, spin,
+    sweeping = false, context = 1) {
+  const restAt = (w) => simulateShot(stones, team, angle,
+    WEIGHT.speedFor(Math.min(100, Math.max(0, w))), spin, sweeping,
+    context).rest;
+  const lo = restAt(weight - 3);
+  const hi = restAt(weight + 3);
+  return { lo, hi, span: Math.hypot(hi.x - lo.x, hi.y - lo.y) };
 }

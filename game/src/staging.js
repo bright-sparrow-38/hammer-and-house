@@ -12,7 +12,7 @@
 // and the final grid: steals in the third and fourth (hammer retained
 // after a steal), 8–4 final.
 
-import { SHEET, WEIGHT } from './config.js';
+import { MATCH, SHEET, WEIGHT } from './config.js';
 import {
   curlAccel, effectiveFriction, makePhysicsContext, makeStone,
   speedOf, stepStones,
@@ -272,7 +272,10 @@ export function stageShot(name) {
     wins: entering.wins + (match.winner === 0 ? 1 : 0),
     steals: entering.steals + match.steals[0],
     bestEnd: Math.max(entering.bestEnd, match.bestEnd[0]),
-    stonesThrown: entering.stonesThrown + 1,
+    // The Lanterns throw stonesPerEnd in every end actually played,
+    // extra ends included — derived from the recorded ends, not +1.
+    stonesThrown: entering.stonesThrown +
+      match.endScores.length * MATCH.stonesPerEnd,
   };
   base.screen = 'summary';
   base.phase = 'matchOver';

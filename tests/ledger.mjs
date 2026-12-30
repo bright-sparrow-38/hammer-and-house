@@ -7,7 +7,7 @@
 // match. Run: node tests/ledger.mjs
 
 import { REPLAY, stageShot } from '../game/src/staging.js';
-import { previewPath } from '../game/src/preview.js';
+import { landingRange, previewPath } from '../game/src/preview.js';
 import { WEIGHT } from '../game/src/config.js';
 import {
   curlAccel, effectiveFriction, speedOf,
@@ -70,6 +70,19 @@ check('no-sweep preview dies short in the house, no contact',
 check('swept-all-way preview runs straighter into the guard',
   Boolean(swept.contact), JSON.stringify(swept.contact && swept.contact.hit.team));
 
+// Landing-range ellipse span is the simulated ±3 weight spread: on open
+// ice a draw-weight ±3 is a long band well over 100px, and in the aim
+// frame the guards make ±3 swing wider still. A fixed-size ellipse
+// (the old 46px radius) would fail both magnitudes.
+const openRange = landingRange([], 0, 0, 40, 1, false, 1);
+check('±3 weight span on open ice is a real long band',
+  openRange.hi.x > openRange.lo.x && openRange.span > 100 &&
+  openRange.span < 260, JSON.stringify(openRange));
+const aimRange = landingRange(aim.stones, 0, aim.aimAngle, aim.weight,
+  aim.spin, false, aim.physics);
+check('±3 weight span in the aim frame reflects the guard swing',
+  aimRange.span > 100, JSON.stringify(aimRange));
+
 // Cover frame: a frozen replay, checked against its own state.
 const play = stageShot('play');
 const runner = play.stones[play.stones.length - 1];
@@ -124,6 +137,10 @@ check('career entering match 9W/5L, final 10W/5L in 15',
   clear.career.wins === 10 && clear.career.matches === 15);
 check('career steals 6 entering, 8 after two more',
   codex.career.steals === 6 && clear.career.steals === 8);
+check('career stones thrown adds a full match of Lanterns stones',
+  clear.career.stonesThrown ===
+    codex.career.stonesThrown + match.endScores.length * 8,
+  `${codex.career.stonesThrown} -> ${clear.career.stonesThrown}`);
 check('daily streak 4 on 29 Dec 2026 (UTC)',
   dailyStreak(codex.career, new Date(Date.UTC(2026, 11, 29))) === 4 &&
   codex.dailyLabel === '29 DEC 2026');

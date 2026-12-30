@@ -12,7 +12,7 @@ import {
   anyMoving, curlAccel, effectiveFriction, makePhysicsContext,
   makeStone, speedOf, stepStones,
 } from './physics.js';
-import { previewPath } from './preview.js';
+import { landingRange, previewPath } from './preview.js';
 import {
   applyDeliveryRulings, currentScore, newMatch, recordEnd, settleEnd,
   teamToThrow,
@@ -33,6 +33,12 @@ export function createMatchController(state, { say, banner }) {
       state.spin, false, state.physics);
     state.previewSwept = previewPath(state.stones, 0, state.aimAngle, speed,
       state.spin, true, state.physics);
+    // ±3 weight landing range for each future, simulated here once per
+    // aim change so the HUD only draws the span it is handed.
+    state.preview.range = landingRange(state.stones, 0, state.aimAngle,
+      state.weight, state.spin, false, state.physics);
+    state.previewSwept.range = landingRange(state.stones, 0, state.aimAngle,
+      state.weight, state.spin, true, state.physics);
   }
 
   function startMatch(rivalIndex, daily = false) {
