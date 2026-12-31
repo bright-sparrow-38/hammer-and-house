@@ -28,9 +28,13 @@ pebble.
 
 ## How to play
 
-- **Aim** with the mouse. The dotted ghost line is simulated with the
-  same physics step as the delivered stone, curl and all; a ring marks
-  where the stone promises to stop, a cross where it first makes contact.
+- **Aim** with the mouse. The bold dotted PLAN line is your selected
+  brush plan — sweep inside its window, brushes up after — simulated
+  with the same physics step as the delivered stone, curl and all,
+  and priced with the count it leaves. The faint lines either side
+  are the never-swept and always-swept extremes. A ring marks where
+  the stone promises to stop, a cross where it first makes contact.
+  The PLAN button (or T) moves the window early, mid-sheet or late.
 - **Weight** with the wheel, the meter, or W/S. The meter is honest:
   draw weight stops in the house, hit weight arrives with authority.
 - **Turn** with Q/E or the IN/OUT buttons. The stone bends most as it
@@ -73,11 +77,17 @@ MAKEFUN_OUTPUT_DIR=out node main.ts   # rehearse the hand-in locally
 ```
 
 Plain static files, no build step, no network requests, sound synthesized
-with WebAudio. Screenshot staging scenes live at `?shot=play|aim|codex|clear`
-and are deterministic replays: the cover's running stone, brush trail
-and telemetry, and the final frame's score, come from actually
-delivering the hammer stone through the physics step under fixed
-inputs, not from posed numbers.
+with WebAudio. Screenshot staging scenes live at
+`?shot=play|aim|takeout|clear` (plus `?shot=codex`) and are
+deterministic replays of one match: 5–6 down in the last end, counting
+one, hammer in hand — the mid-sheet brush plan draws for the two that
+win it 7–6, no sweep ties it, sweep-all finds your own guard. The
+third frame replays the end-three takeout that flipped FRO 2 to LAN 1
+and started a steal. The cover's running stone, brush trail and
+telemetry, the takeout's before/contact/after marks and count change,
+and the final frame's score all come from actually delivering stones
+through the physics step under fixed inputs and settling them with
+the rules, not from posed numbers.
 
 ## Architecture
 
@@ -92,15 +102,16 @@ live stones always read the same ice.
 | `config.js` | Sheet geometry, ice constants, weight dial |
 | `physics.js` | Stone motion: friction, curl, sweeping, collisions, fixed-step context |
 | `preview.js` | Aim ghost + full shot simulation on a cloned sheet (contact vs final rest kept apart) |
-| `sweeping-policy.js` | The one AI sweeping decision, replayed by search and execution alike |
-| `rules.js` | Scoring (incl. measured tie), hammer, hog line, free guard zone, match state |
+| `sweeping-policy.js` | The one AI sweeping decision, replayed by search and execution alike; the player's brush-plan windows |
+| `rules.js` | Scoring (incl. measured tie), hammer, hog line, free guard zone, match state, final-stone stakes |
+| `shot-result.js` | One delivery remembered whole: before/after fields, contact, removals, counts |
 | `ai.js` | Opposing skip: situational call choice + trajectory-search delivery solving |
 | `calls.js` | The five shot calls and their suggested weights |
 | `teams.js` | Teams, rivals, boards |
 | `match-controller.js` | Turn order, delivery, rulings, settlement, per-frame update |
 | `render.js` | Scene composer: what is on screen, in what order |
 | `hud.js` | Scoreboard, control bar, aim-preview lines |
-| `screens.js` | Menu, shot codex, end and match summaries |
+| `screens.js` | Menu, shot codex, shot replay, end and match summaries |
 | `ice.js` / `stone-art.js` / `draw-utils.js` | Sheet texture, stones/sweepers/trail, shared drawing vocabulary |
 | `main.js` | Shell: state, clock, input, button routing |
 | `staging.js` | Deterministic screenshot replays (fixture, never read by live logic) |

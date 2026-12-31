@@ -13,7 +13,10 @@ import {
   makeStone, speedOf, stepStones,
 } from './physics.js';
 import { landingRange, previewPath, simulateShot } from './preview.js';
-import { sweepingPredicate } from './sweeping-policy.js';
+import {
+  BRUSH_PLANS, brushPlanById, plannedSweepPredicate, sweepingPredicate,
+} from './sweeping-policy.js';
+import { buildShotResult } from './shot-result.js';
 import {
   applyDeliveryRulings, currentScore, newMatch, recordEnd, settleEnd,
   teamToThrow,
@@ -27,26 +30,31 @@ import { dailyKey, dailySeed, makeRng } from './rng.js';
 
 export function createMatchController(state, { say, banner }) {
   function refreshPreview() {
-    // Both futures: left alone the curl bends it; swept it runs farther and
-    // straighter. The player picks which one happens after release.
+    // Three futures at the same aim: never swept and always swept as
+    // faint reference extremes, and the selected brush plan — brushes
+    // down inside its window, up again after — as the bold line the
+    // skip is actually calling. All three run the real physics step;
+    // the player still sweeps by hand after release.
     const speed = WEIGHT.speedFor(state.weight);
+    if (!state.brushPlan) state.brushPlan = brushPlanById('mid');
+    const planSweep = plannedSweepPredicate(state.brushPlan);
     state.preview = previewPath(state.stones, 0, state.aimAngle, speed,
       state.spin, false, state.physics);
     state.previewSwept = previewPath(state.stones, 0, state.aimAngle, speed,
       state.spin, true, state.physics);
-    // ±3 weight landing range for each future, simulated here once per
-    // aim change so the HUD only draws the span it is handed.
-    state.preview.range = landingRange(state.stones, 0, state.aimAngle,
-      state.weight, state.spin, false, state.physics);
-    state.previewSwept.range = landingRange(state.stones, 0, state.aimAngle,
-      state.weight, state.spin, true, state.physics);
-    // The honest consequence: the no-sweep delivery played out through
+    state.previewPlanned = previewPath(state.stones, 0, state.aimAngle,
+      speed, state.spin, planSweep, state.physics);
+    // ±3 weight landing range for the selected plan, simulated here
+    // once per aim change so the HUD only draws the span it is handed.
+    state.previewPlanned.range = landingRange(state.stones, 0,
+      state.aimAngle, state.weight, state.spin, planSweep, state.physics);
+    // The honest consequence: the planned delivery played out through
     // the formal rulings, scored before and after. The HUD quotes this
     // simulated count change, never a fixed "becomes 0".
     const snapshot = state.stones.filter((s) => !s.removed)
       .map((s) => ({ ...s }));
     const sim = simulateShot(state.stones, 0, state.aimAngle, speed,
-      state.spin, false, state.physics);
+      state.spin, planSweep, state.physics);
     const ruling = applyDeliveryRulings(sim.stones, sim.ghost, snapshot,
       state.match.stonesThrown + 1);
     state.previewOutcome = {
@@ -57,7 +65,18 @@ export function createMatchController(state, { say, banner }) {
       hogged: ruling.hogged,
       ghostRemoved: sim.ghost.removed,
       finalRest: sim.finalRest,
+      brushPlan: state.brushPlan,
     };
+  }
+
+  // Cycle the brush plan window (early / mid-sheet / late) and reprice
+  // the preview; the extremes stay put so the window's value is visible.
+  function cycleBrushPlan() {
+    const current = state.brushPlan ? state.brushPlan.id : 'mid';
+    const index = BRUSH_PLANS.findIndex((plan) => plan.id === current);
+    state.brushPlan = BRUSH_PLANS[(index + 1) % BRUSH_PLANS.length];
+    refreshPreview();
+    return state.brushPlan;
   }
 
   function startMatch(rivalIndex, daily = false) {
@@ -158,6 +177,8 @@ export function createMatchController(state, { say, banner }) {
     state.match.stonesThrown++;
     state.phase = 'sliding';
     state.preview = null;
+    state.previewSwept = null;
+    state.previewPlanned = null;
     releaseSound();
     if (team === 0) {
       state.career.stonesThrown++;
@@ -257,6 +278,36 @@ export function createMatchController(state, { say, banner }) {
         collisions: state.collisionCount,
         reason: reasons.join(' · '),
       };
+    }
+    // The delivery remembered whole — before/after fields, first
+    // contact, removals, counts — the same ShotResult the replay
+    // screen draws and the tests assert against.
+    if (stone && state.fgzSnapshot) {
+      state.lastShotResult = buildShotResult({
+        before: state.fgzSnapshot,
+        after: state.stones,
+        thrownId: stone.id,
+        contact: state.actualContact
+          ? {
+              x: state.actualContact.x, y: state.actualContact.y,
+              hitId: state.actualContact.hitId,
+              hitTeam: (() => {
+                const hit = state.fgzSnapshot.find(
+                  (s) => s.id === state.actualContact.hitId);
+                return hit ? hit.team : null;
+              })(),
+            }
+          : null,
+        collisions: state.collisionCount,
+        ruling: { violation, hogged },
+        release: state.deliveryPlan
+          ? {
+              weight: state.deliveryPlan.weight,
+              spin: state.deliveryPlan.spin,
+              sweepSeconds: state.sweepSeconds,
+            }
+          : null,
+      });
     }
     state.telemetry = null;
     state.stones = state.stones.filter((s) => !s.removed);
@@ -404,7 +455,8 @@ export function createMatchController(state, { say, banner }) {
   }
 
   return {
-    refreshPreview, startMatch, beginEnd, nextThrow, deliver,
-    resolveDelivery, finishMatch, update, chooseShot, playerDeliver,
+    refreshPreview, cycleBrushPlan, startMatch, beginEnd, nextThrow,
+    deliver, resolveDelivery, finishMatch, update, chooseShot,
+    playerDeliver,
   };
 }

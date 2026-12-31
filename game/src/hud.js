@@ -8,7 +8,8 @@ import { ICE, MATCH, SHEET, VIEW, WEIGHT } from './config.js';
 import { RIVALS, TEAMS } from './teams.js';
 import { SHOT_TYPES } from './calls.js';
 import {
-  currentScore, endLabel, inFreeGuardZone, inHouse, teamToThrow,
+  currentScore, endLabel, finalStoneStakes, inFreeGuardZone, inHouse,
+  teamToThrow,
 } from './rules.js';
 import { ACCENT, button, font, roundRect, text } from './draw-utils.js';
 import { drawStone } from './stone-art.js';
@@ -68,11 +69,12 @@ export function drawScoreboard(ctx, state) {
     }
     const leftLabel = match.over ? 'MATCH OVER'
       : inMotion
-        ? (leftCount === 0 ? 'LAST RUNNING' : 'STONE RUNNING')
+        ? (leftCount === 0 ? 'LAST STONE IN PLAY' : 'STONE RUNNING')
         : leftCount === 1 ? '1 TO THROW'
           : `${leftCount} TO THROW`;
     text(ctx, leftLabel,
-      left ? 220 : VIEW.width - 228, 80, 11, '#9fc6dd', left ? 'left' : 'right', 800);
+      left ? 218 : VIEW.width - 228, 80, leftCount === 0 && inMotion ? 10 : 11,
+      '#9fc6dd', left ? 'left' : 'right', 800);
   });
 
   text(ctx, 'HAMMER & HOUSE', VIEW.width / 2, 26, 17, '#ffd94d', 'center', 900);
@@ -84,7 +86,7 @@ export function drawScoreboard(ctx, state) {
       ? 'MEASURED TIE — NO COUNT'
       : counting.team === -1
         ? 'HOUSE EMPTY'
-        : `${TEAMS[counting.team].short} COUNTING ${counting.points}`;
+        : `${TEAMS[counting.team].short} COUNTING ${counting.points} · THIS END`;
   text(ctx, line, VIEW.width / 2, 82, 14,
     match.over ? '#ffd94d'
       : counting.team === -1 ? '#9fc6dd' : TEAMS[counting.team].handle, 'center', 800);
@@ -156,7 +158,7 @@ export function consequenceText(state) {
       `${inHouse(outcome.contact.hit) ? ' counter'
         : inFreeGuardZone(outcome.contact.hit) ? ' guard' : ' stone'}`
     : '';
-  return `COUNT ${before} → ${after} if this line holds${contact}.`;
+  return `COUNT ${before} → ${after} if the plan holds${contact}.`;
 }
 
 // ---- controls ---------------------------------------------------------------
@@ -172,8 +174,14 @@ export function drawControlBar(ctx, state) {
 
   if (state.phase === 'sliding') {
     const yours = state.deliveredTeam === 0;
-    text(ctx, state.sweeping ? 'SWEEPING — FARTHER AND STRAIGHTER'
-      : (yours ? 'HOLD SPACE TO SWEEP — OR LET IT CURL' : 'THEIR STONE IS RUNNING…'),
+    const stakes = finalStoneStakes(state.match, state.stones);
+    const headline = stakes && state.deliveredTeam === stakes.team
+      ? `FINAL STONE · ${stakes.needed} TO WIN — ` +
+        (state.sweeping ? 'SWEEPING' : 'BRUSHES UP, LET IT CURL')
+      : state.sweeping ? 'SWEEPING — FARTHER AND STRAIGHTER'
+        : (yours ? 'HOLD SPACE TO SWEEP — OR LET IT CURL'
+          : 'THEIR STONE IS RUNNING…');
+    text(ctx, headline,
       VIEW.width / 2, y + 30, 24, state.sweeping ? '#ffd94d' : '#ffffff', 'center', 900);
     const t = state.telemetry;
     text(ctx, t
@@ -215,6 +223,10 @@ export function drawControlBar(ctx, state) {
   text(ctx, `TURN · AIM ${aimDeg}°`, 700, y + 16, 12, '#9fc6dd', 'center', 800);
   button(ctx, state, 'spin:-1', 652, y + 26, 92, 40, '↰ IN', { active: state.spin === -1 });
   button(ctx, state, 'spin:1', 752, y + 26, 92, 40, 'OUT ↱', { active: state.spin === 1 });
+  // Brush plan selector: which window the bold PLAN line prices.
+  const plan = state.brushPlan;
+  button(ctx, state, 'brushPlan', 652, y + 66, 192, 20,
+    `PLAN: SWEEP ${plan ? plan.label : 'MID-SHEET'} ▸`, { size: 12 });
 
   // Weight meter with labelled bands; the marker is the promised weight.
   // Caption sits clear above the marker so the two never collide.
@@ -246,21 +258,26 @@ export function drawControlBar(ctx, state) {
   });
 }
 
-// Aim preview: two ghost paths from the real physics — left alone the
-// stone curls (dark dots), swept all the way it runs farther and
-// straighter (blue dots). Each ends in a ring where it promises to stop
-// or a cross where it first makes contact. Sweeping is the steering
-// wheel, and the preview proves it before the stone is thrown.
-function drawPreviewPath(ctx, preview, dotColor, label, labelDy) {
+// Aim preview: three ghost paths from the real physics. The selected
+// brush plan is the bold green line, priced with its simulated count;
+// never-swept and always-swept run faint either side of it so the
+// window's value — and its risks — read at a glance. Each ends in a
+// ring where it promises to stop or a cross where it first makes
+// contact. Sweeping is the steering wheel, and the preview proves it
+// before the stone is thrown.
+function drawPreviewPath(ctx, preview, dotColor, label, labelDy, opts = {}) {
   if (!preview) return;
+  const alpha = opts.alpha ?? 1;
+  const dotR = opts.dotR ?? 3.2;
+  ctx.globalAlpha = alpha;
   preview.points.forEach((p, i) => {
-    if (i % 2 === 1) return;
+    if (i % 2 === 1 && !opts.bold) return;
     ctx.beginPath();
-    ctx.arc(p.x, p.y, 5, 0, Math.PI * 2);
+    ctx.arc(p.x, p.y, dotR + 1.8, 0, Math.PI * 2);
     ctx.fillStyle = 'rgba(255,255,255,0.95)';
     ctx.fill();
     ctx.beginPath();
-    ctx.arc(p.x, p.y, 3.2, 0, Math.PI * 2);
+    ctx.arc(p.x, p.y, dotR, 0, Math.PI * 2);
     ctx.fillStyle = dotColor;
     ctx.fill();
   });
@@ -277,12 +294,12 @@ function drawPreviewPath(ctx, preview, dotColor, label, labelDy) {
       span / 2 + SHEET.stoneR, SHEET.stoneR + 6,
       Math.atan2(hi.y - lo.y, hi.x - lo.x), 0, Math.PI * 2);
     ctx.strokeStyle = dotColor;
-    ctx.globalAlpha = 0.45;
+    ctx.globalAlpha = alpha * 0.55;
     ctx.lineWidth = 2;
     ctx.setLineDash([4, 6]);
     ctx.stroke();
     ctx.setLineDash([]);
-    ctx.globalAlpha = 1;
+    ctx.globalAlpha = alpha;
   }
   // Ghost stone at the endpoint: where this future leaves the rock.
   ctx.beginPath();
@@ -317,7 +334,32 @@ function drawPreviewPath(ctx, preview, dotColor, label, labelDy) {
   ctx.strokeStyle = dotColor;
   ctx.lineWidth = 1.5;
   ctx.stroke();
-  text(ctx, label, end.x, end.y + labelDy + 1, 12, dotColor, 'center', 900);
+  text(ctx, label, end.x, end.y + labelDy + 1, opts.bold ? 13 : 12,
+    dotColor, 'center', 900);
+  ctx.globalAlpha = 1;
+}
+
+// A small labelled chip pinned to a point on a preview path — the
+// SWEEP HERE / BRUSHES UP switch points of the selected plan, read off
+// the simulated points themselves.
+function planMarker(ctx, point, label, dy) {
+  if (!point) return;
+  ctx.beginPath();
+  ctx.arc(point.x, point.y, 7, 0, Math.PI * 2);
+  ctx.fillStyle = '#2e9e6b';
+  ctx.fill();
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 2.5;
+  ctx.stroke();
+  ctx.font = font(11, 900);
+  const w = ctx.measureText(label).width + 14;
+  ctx.fillStyle = 'rgba(232,248,240,0.95)';
+  roundRect(ctx, point.x - w / 2, point.y + dy - 10, w, 20, 10);
+  ctx.fill();
+  ctx.strokeStyle = '#2e9e6b';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  text(ctx, label, point.x, point.y + dy + 1, 11, '#1d6b45', 'center', 900);
 }
 
 // The label names the event the line ends in: CONTACT (with whose stone
@@ -335,12 +377,43 @@ function previewLabel(preview, swept) {
   return `${head} → REST`;
 }
 
+// The plan's label carries its simulated, ruled count — the number the
+// window is being bought for.
+function planLabel(state) {
+  const preview = state.previewPlanned;
+  const outcome = state.previewOutcome;
+  const count = outcome ? ` · ${countLabel(outcome.after)}` : '';
+  if (preview.contact) {
+    const hit = preview.contact.hit;
+    const what = inHouse(hit) ? 'counter'
+      : inFreeGuardZone(hit) ? 'guard' : 'stone';
+    return `PLAN → CONTACT · ${TEAMS[hit.team].short} ${what}${count}`;
+  }
+  if (preview.removed) return `PLAN → OUT${count}`;
+  return `PLAN → REST${count}`;
+}
+
 export function drawPreview(ctx, state) {
   if (!state.preview) return;
+  // Reference extremes first, faint; the selected plan bold on top.
   drawPreviewPath(ctx, state.previewSwept, '#2f7fc8',
-    previewLabel(state.previewSwept, true), -58);
+    previewLabel(state.previewSwept, true), -58, { alpha: 0.55 });
   drawPreviewPath(ctx, state.preview, '#0e4d73',
-    previewLabel(state.preview, false), 42);
+    previewLabel(state.preview, false), 42, { alpha: 0.55 });
+  if (state.previewPlanned) {
+    drawPreviewPath(ctx, state.previewPlanned, '#1d6b45',
+      planLabel(state), -76, { bold: true, dotR: 4.2 });
+    // Switch points where the simulated plan actually crosses its
+    // window edges; a marker the path never reaches is not drawn.
+    const plan = state.brushPlan;
+    if (plan) {
+      const points = state.previewPlanned.points;
+      planMarker(ctx, points.find((p) => p.x >= plan.fromX),
+        'SWEEP HERE', -30);
+      planMarker(ctx, points.find((p) => p.x >= plan.untilX),
+        'BRUSHES UP', -30);
+    }
+  }
   // The stone in hand, waiting at the hack.
   drawStone(ctx, {
     team: 0, x: SHEET.hackX, y: SHEET.centerY,
@@ -358,4 +431,19 @@ export function drawPreview(ctx, state) {
   ctx.arc(ax, ay, 3, 0, Math.PI * 2);
   ctx.fillStyle = '#d7263d';
   ctx.fill();
+}
+
+// Free-guard-zone status chip over the zone tint: protection is a
+// phase of the end, not a permanent label — ACTIVE while the first
+// five stones are being played, OFF once they are gone.
+export function drawFgzChip(ctx, state) {
+  const fgzX = (SHEET.hogX + SHEET.teeX) / 2;
+  const active = state.match.stonesThrown < MATCH.fgzStones;
+  ctx.fillStyle = 'rgba(226,240,249,0.95)';
+  ctx.fillRect(fgzX - 132, SHEET.top + 5, 264, 22);
+  text(ctx, active
+    ? `FGZ PROTECTION ACTIVE · ${state.match.stonesThrown}/${MATCH.fgzStones} STONES`
+    : 'FGZ PROTECTION OFF',
+    fgzX, SHEET.top + 17, 12,
+    active ? 'rgba(14,90,130,0.95)' : 'rgba(120,130,140,0.95)', 'center', 800);
 }

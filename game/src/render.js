@@ -5,14 +5,17 @@
 // screens.js the menu, codex and summaries. Drawing only; input lives
 // in main.js, which reads the hit regions registered here each frame.
 
-import { MATCH, SHEET, VIEW } from './config.js';
-import { currentScore } from './rules.js';
+import { SHEET, VIEW } from './config.js';
+import { currentScore, finalStoneStakes } from './rules.js';
+import { TEAMS } from './teams.js';
 import { roundRect, text } from './draw-utils.js';
 import { iceTexture } from './ice.js';
 import { drawBrushTrail, drawStone, drawSweeper } from './stone-art.js';
-import { drawControlBar, drawPreview, drawScoreboard } from './hud.js';
 import {
-  drawCodex, drawEndSummary, drawMenu, drawSummary,
+  drawControlBar, drawFgzChip, drawPreview, drawScoreboard,
+} from './hud.js';
+import {
+  drawCodex, drawEndSummary, drawMenu, drawShotReplay, drawSummary,
 } from './screens.js';
 
 export function drawScene(ctx, state, time) {
@@ -20,19 +23,10 @@ export function drawScene(ctx, state, time) {
   if (state.screen === 'menu') { drawMenu(ctx, state); return; }
   if (state.screen === 'codex') { drawCodex(ctx, state); return; }
   if (state.screen === 'summary') { drawSummary(ctx, state); return; }
+  if (state.screen === 'replay') { drawShotReplay(ctx, state); return; }
 
   ctx.drawImage(iceTexture(), 0, 0);
-  // The free guard zone only protects the first five stones; say so live
-  // instead of leaving a static label up all end.
-  const fgzX = (SHEET.hogX + SHEET.teeX) / 2;
-  ctx.fillStyle = 'rgba(226,240,249,0.95)';
-  ctx.fillRect(fgzX - 118, SHEET.top + 5, 236, 22);
-  const fgzOpen = state.match.stonesThrown < MATCH.fgzStones;
-  text(ctx, fgzOpen
-    ? `FREE GUARD ZONE · ${state.match.stonesThrown}/${MATCH.fgzStones} STONES`
-    : 'FGZ CLOSED · FIRST 5 STONES PLAYED',
-    fgzX, SHEET.top + 17, 12,
-    fgzOpen ? 'rgba(14,90,130,0.9)' : 'rgba(120,130,140,0.9)', 'center', 800);
+  drawFgzChip(ctx, state);
   drawBrushTrail(ctx, state.brushTrail);
   if (state.phase === 'aim') drawPreview(ctx, state);
 
@@ -72,18 +66,27 @@ export function drawScene(ctx, state, time) {
   }
 
   if (state.coverLine && state.coverFuture) {
-    // Cover furniture: a title band on the quiet end of the sheet, sized
-    // so the ice, the crest and the running stone stay the picture. The
-    // dashed line is the replay's own unswept remainder, traced by the
-    // simulation from the capture frame to rest — where this stone is
-    // actually going with the brushes up.
-    text(ctx, 'HAMMER & HOUSE', 84, 218, 34, '#0e4d73', 'left', 900);
+    // Cover furniture: the stakes, not another title — the scoreboard
+    // already carries the game's name. The headline is computed from
+    // the match state (finalStoneStakes), so it can only claim a
+    // decider the stones are actually playing for. The dashed line is
+    // the replay's own unswept remainder, traced by the simulation
+    // from the capture frame to rest — where this stone is actually
+    // going with the brushes up.
+    const stakes = finalStoneStakes(state.match, state.stones);
+    if (stakes) {
+      text(ctx, `FINAL STONE · ${stakes.needed} TO WIN`,
+        84, 216, 34, '#d7263d', 'left', 900);
+      text(ctx,
+        `${TEAMS[0].short} ${state.match.score[0]}–${state.match.score[1]} ` +
+        `${TEAMS[1].short} · ${stakes.countingPoints} COUNTING · ` +
+        'DRAW FOR THE WIN',
+        86, 248, 16, '#0e4d73', 'left', 900);
+    }
     text(ctx, '6 ENDS · 8 STONES A SIDE · 4 RIVALS · 1 HAMMER',
-      86, 246, 15, '#d7263d', 'left', 900);
-    text(ctx, 'Last end, one point in it, hammer stone running —',
-      86, 272, 16, '#33566b', 'left', 700);
-    text(ctx, 'let it curl home for three.',
-      86, 294, 16, '#33566b', 'left', 700);
+      86, 276, 14, '#33566b', 'left', 800);
+    text(ctx, 'Sweep the middle, then let it curl home.',
+      86, 298, 15, '#33566b', 'left', 700);
     const future = state.coverFuture;
     ctx.strokeStyle = 'rgba(90,110,125,0.65)';
     ctx.lineWidth = 3;

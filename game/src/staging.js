@@ -6,25 +6,37 @@
 // score, all come from actually delivering the hammer stone through the
 // game's own physics step under fixed inputs, then reading the state.
 //
-// One story across all four frames: end six of six, Lanterns leading
-// Frostbite 5–4, hammer stone in hand, counting two with a draw for
-// three on. The same numbers appear on the scoreboard, the codex ladder
-// and the final grid: steals in the third and fourth (hammer retained
-// after a steal), 8–4 final.
+// One story across all four frames: end six of six, Lanterns trailing
+// Frostbite 5–6 with the hammer, counting one, one stone left — draw
+// for two and the match is theirs 7–6; leave it at one and it is an
+// extra end. The third frame replays the takeout that started the
+// third-end steal, from the same ledger: steals in the third and
+// fourth (hammer retained after a steal), a four against them in the
+// fifth, and the hammer handed over for the decider. Every score,
+// count and rest position is settled by the rules and physics below,
+// not written into the frame.
 
 import { MATCH, SHEET, WEIGHT } from './config.js';
 import {
   curlAccel, effectiveFriction, makePhysicsContext, makeStone,
   speedOf, stepStones,
 } from './physics.js';
-import { newMatch, recordEnd, settleEnd } from './rules.js';
+import {
+  applyDeliveryRulings, newMatch, recordEnd, settleEnd,
+} from './rules.js';
+import { buildShotResult } from './shot-result.js';
+import { brushPlanById } from './sweeping-policy.js';
 import { dailyLabel, makeRng } from './rng.js';
 
 // The fixed replay inputs: one seed, one delivery, one sweeping window,
 // one capture point. Angle and weight are the aim frame's own settings,
 // so the preview the player sees and the stone the cover shows are the
 // same throw: swept through the middle of the sheet for distance, then
-// brushes up so the curl can bring it home for three.
+// brushes up so the curl can bring it home for the two that win it.
+// Left alone the same throw dies short and counting stays one (6–6,
+// extra end); swept all the way it runs into the Lanterns' own guard
+// and counting still stays one. Only the mid-sheet window scores two —
+// the tests replay all three futures through the formal rulings.
 export const REPLAY = {
   seed: 20261229,
   angle: -0.15,
@@ -42,17 +54,18 @@ function placed(team, x, y, angle = 0.4) {
   return stone;
 }
 
-// The house as the last end found it: Lanterns counting two, a Frostbite
-// stone biting the 4-foot, guards up front on both sides. This layout is
-// the fixture's starting position; everything that moves after it is
-// simulated.
+// The house as the last end found it: Lanterns counting one, the
+// Frostbite second shot sitting just outside the 4-foot — the stone
+// the draw must beat to count two — guards up front on both sides.
+// This layout is the fixture's starting position; everything that
+// moves after it is simulated.
 function houseStones() {
   const hx = SHEET.houseX;
   const hy = SHEET.houseY;
   return [
     placed(0, hx - 14, hy - 18, 0.7),          // shot stone, biting the button
     placed(0, hx + 48, hy + 42, -0.4),         // second counter
-    placed(1, hx + 42, hy - 80, 1.2),          // Frostbite biting the 8-foot
+    placed(1, hx + 42, hy - 42, 1.2),          // Frostbite second shot, outside the 4-foot
     placed(1, hx - 108, hy + 84, 0.2),         // Frostbite on the 12-foot edge
     placed(0, hx - 176, hy - 104, -0.9),       // Lanterns guard, top side
     placed(1, SHEET.hogX + 64, hy + 8, 0.5),   // Frostbite centre guard (FGZ)
@@ -61,26 +74,27 @@ function houseStones() {
   ];
 }
 
-// Five ends already on the board: 5–4 Lanterns. Frostbite opened with
-// hammer and took two; the Lanterns answered, then stole the third AND
-// the fourth — a steal leaves hammer with the team that held it, so
-// Frostbite kept last stone and kept losing the end. Frostbite finally
-// scored in the fifth and handed hammer over for the last end. Every
-// hammer dot in the final grid follows from the end before it.
+// Five ends already on the board: Lanterns 5, Frostbite 6. Frostbite
+// opened with hammer and took two; the Lanterns answered, then stole
+// the third AND the fourth — a steal leaves hammer with the team that
+// held it, so Frostbite kept last stone and kept losing the end. Then
+// Frostbite hung a four on them in the fifth and handed hammer over
+// for the last end, one point up. Every hammer mark in the final grid
+// follows from the end before it.
 function matchInSixth() {
   const match = newMatch(2);
   match.end = 6;
   match.hammer = 0;
-  match.score = [5, 4];
+  match.score = [5, 6];
   match.endScores = [
     { points: [0, 2], hammer: 1, blank: false },
     { points: [2, 0], hammer: 0, blank: false },
     { points: [1, 0], hammer: 1, blank: false },  // steal one
     { points: [2, 0], hammer: 1, blank: false },  // steal two, hammer retained
-    { points: [0, 2], hammer: 1, blank: false },
+    { points: [0, 4], hammer: 1, blank: false },  // the four that flips it
   ];
   match.steals = [2, 0];
-  match.bestEnd = [2, 2];
+  match.bestEnd = [2, 4];
   return match;
 }
 
@@ -191,6 +205,87 @@ export function replayHammerShot(capture = false) {
   };
 }
 
+// The third frame: a real takeout, replayed. End three of the same
+// match, 2–2, Frostbite holding hammer and counting two. The Lanterns'
+// eleventh stone of the end is delivered at takeout weight through the
+// same physics step as a live throw; it removes the shot stone out the
+// back, rolls to count one itself, and the steal is on. Inputs were
+// found by searching angle/weight over this layout with simulateShot
+// and keeping the clean single-contact removal — the result below is
+// whatever the simulation and rulings produce, recorded as one
+// ShotResult the replay screen and the tests both read.
+export const TAKEOUT_REPLAY = {
+  angle: -0.03,
+  weight: 66,        // the TAKEOUT call's own preset weight
+  spin: 1,
+  iceFactor: 1,
+  stonesThrownBefore: 10,
+};
+
+function takeoutStones() {
+  const hx = SHEET.houseX;
+  const hy = SHEET.houseY;
+  return [
+    placed(1, hx - 14, hy - 10, 0.9),          // Frostbite shot stone
+    placed(1, hx + 44, hy + 34, -0.6),         // Frostbite second counter
+    placed(0, hx - 64, hy - 58, 0.3),          // Lanterns third, in the 8-foot
+    placed(0, hx - 190, hy - 90, -1.0),        // Lanterns guard, top side
+    placed(1, hx - 150, hy + 128, 0.5),        // Frostbite corner guard
+    placed(1, hx + 132, hy + 112, -1.3),       // Frostbite back corner
+    placed(0, hx - 36, hy + 152, 1.4),         // Lanterns on the 12-foot edge
+  ];
+}
+
+export function replayTakeoutShot() {
+  const physics = makePhysicsContext(TAKEOUT_REPLAY.iceFactor);
+  const stones = takeoutStones();
+  const before = stones.map((s) => ({ ...s }));
+  const runner = makeStone(0, SHEET.hackX, SHEET.centerY);
+  const speed = WEIGHT.speedFor(TAKEOUT_REPLAY.weight);
+  runner.vx = Math.cos(TAKEOUT_REPLAY.angle) * speed;
+  runner.vy = Math.sin(TAKEOUT_REPLAY.angle) * speed;
+  runner.spin = TAKEOUT_REPLAY.spin;
+  runner.moving = true;
+  runner.delivered = true;
+  stones.push(runner);
+
+  const path = [{ x: runner.x, y: runner.y }];
+  let contact = null;
+  let collisions = 0;
+  const dt = 1 / 60;
+  for (let time = 0; time < 20 &&
+       stones.some((s) => s.moving && !s.removed); time += dt) {
+    const events = stepStones(stones, dt, -1, physics);
+    collisions += events.length;
+    if (!contact) {
+      const hit = events.find((e) => e.a === runner || e.b === runner);
+      if (hit) {
+        const other = hit.a === runner ? hit.b : hit.a;
+        contact = {
+          x: runner.x, y: runner.y, hitId: other.id, hitTeam: other.team,
+        };
+        path.push({ x: runner.x, y: runner.y });
+      }
+    }
+    const last = path[path.length - 1];
+    if (Math.hypot(runner.x - last.x, runner.y - last.y) > 18) {
+      path.push({ x: runner.x, y: runner.y });
+    }
+  }
+  path.push({ x: runner.x, y: runner.y });
+  const ruling = applyDeliveryRulings(stones, runner, before,
+    TAKEOUT_REPLAY.stonesThrownBefore + 1);
+  const shotResult = buildShotResult({
+    before, after: stones, thrownId: runner.id, contact, collisions,
+    ruling, path,
+    release: {
+      angle: TAKEOUT_REPLAY.angle, weight: TAKEOUT_REPLAY.weight,
+      spin: TAKEOUT_REPLAY.spin, sweepPolicy: 'none',
+    },
+  });
+  return { stones, runner, before, shotResult, physics, ruling };
+}
+
 export function stageShot(name) {
   const match = matchInSixth();
   const today = new Date(Date.UTC(2026, 11, 29));
@@ -207,6 +302,8 @@ export function stageShot(name) {
     subMessage: '',
     banner: '',
     shotType: 'draw',
+    brushPlan: brushPlanById('mid'),
+    shotResult: null,
     spin: REPLAY.spin,
     weight: REPLAY.weight,
     aimAngle: REPLAY.angle,
@@ -235,20 +332,47 @@ export function stageShot(name) {
     base.sweeping = replay.sweeping;
     base.match.stonesThrown = 16;  // the hammer stone, last of the end
     base.coverLine = true;
-    base.message = 'Brushes up — let it curl home for three!';
+    base.message = 'Brushes up — let it curl home for two and the match!';
     return base;
   }
 
   if (name === 'aim') {
-    // Hammer in hand: fifteen stones gone, one red pip left. The preview
-    // shows both futures at the replay's own angle and weight — left
-    // alone it dies short in the house, swept all the way it runs
-    // straight into the top guard. The skip's call, and the cover's
-    // throw: sweep the middle, then let it curl.
+    // Hammer in hand: fifteen stones gone, one red pip left, 5–6 down
+    // and counting one. The preview shows the selected mid-sheet brush
+    // plan bold between the two faint extremes at the replay's own
+    // angle and weight — left alone it dies short and the match goes
+    // to an extra end, swept all the way it runs into the top guard,
+    // and only the plan curls home for the two that win it.
     base.screen = 'play';
     base.phase = 'aim';
     base.match.stonesThrown = 15;
     base.message = '';
+    return base;
+  }
+
+  if (name === 'takeout') {
+    // The replay frame: end three of the same match, settled by
+    // replaying the delivery, not by posing the after-state.
+    const replay = replayTakeoutShot();
+    match.end = 3;
+    match.hammer = 1;
+    match.score = [2, 2];
+    match.endScores = match.endScores.slice(0, 2);
+    match.steals = [0, 0];
+    match.bestEnd = [2, 2];
+    match.stonesThrown = TAKEOUT_REPLAY.stonesThrownBefore + 1;
+    base.stones = replay.stones.filter((s) => !s.removed);
+    base.shotResult = replay.shotResult;
+    base.physics = replay.physics;
+    base.screen = 'replay';
+    base.phase = 'replay';
+    base.shotType = 'takeout';
+    base.weight = TAKEOUT_REPLAY.weight;
+    base.aimAngle = TAKEOUT_REPLAY.angle;
+    base.spin = TAKEOUT_REPLAY.spin;
+    base.message = 'TAKEOUT — counter removed, hit and roll.';
+    base.subMessage =
+      'Dashed outline: before · ✕ first contact · green ring: after';
     return base;
   }
 

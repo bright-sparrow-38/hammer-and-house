@@ -3,17 +3,18 @@
 // summary and the final match summary. Each draws over the ice and
 // registers its buttons; the live sheet itself is render.js's job.
 
-import { MATCH, VIEW } from './config.js';
+import { MATCH, SHEET, VIEW } from './config.js';
 import { RIVALS, TEAMS } from './teams.js';
 import { SHOT_TYPES } from './calls.js';
 import { dailyStreak } from './save.js';
 import { currentScore } from './rules.js';
 import {
-  INK, button, panel, roundRect, text, wrapText, wrapTextLeft,
+  ACCENT, INK, PAPER, button, font, panel, roundRect, text, wrapText,
+  wrapTextLeft,
 } from './draw-utils.js';
 import { iceTexture } from './ice.js';
 import { drawStone } from './stone-art.js';
-import { drawScoreboard } from './hud.js';
+import { drawControlBar, drawFgzChip, drawScoreboard } from './hud.js';
 
 export function drawEndSummary(ctx, state) {
   const r = state.lastEnd;
@@ -58,6 +59,12 @@ export function drawMiniScoreGrid(ctx, state, cx, cy) {
     text(ctx, TEAMS[team].short, x0 - 8, y, 14, TEAMS[team].stoneDark, 'right', 900);
     for (let e = 0; e < cols; e++) {
       const x = x0 + e * cw;
+      // The last recorded end of a finished match is the decider;
+      // wash its column so the turning point reads at a glance.
+      if (state.match.over && e === ends.length - 1) {
+        ctx.fillStyle = 'rgba(255,217,77,0.38)';
+        ctx.fillRect(x, y - 13, cw - 4, 26);
+      }
       ctx.strokeStyle = 'rgba(18,48,63,0.3)';
       ctx.lineWidth = 1.5;
       ctx.strokeRect(x, y - 13, cw - 4, 26);
@@ -250,7 +257,22 @@ export function drawSummary(ctx, state) {
   const { match } = state;
   const won = match.winner === 0;
   const cx = 430;
-  panel(ctx, 110, 150, 640, 540);
+  // A light wash that fades out before the house: the panel side is
+  // shaded, the final stones and their counting badges stay at full
+  // strength — they are the evidence for the score beside them.
+  const wash = ctx.createLinearGradient(0, 0, VIEW.width, 0);
+  wash.addColorStop(0, 'rgba(5,24,38,0.40)');
+  wash.addColorStop(0.58, 'rgba(5,24,38,0.14)');
+  wash.addColorStop(0.78, 'rgba(5,24,38,0.02)');
+  wash.addColorStop(1, 'rgba(5,24,38,0)');
+  ctx.fillStyle = wash;
+  ctx.fillRect(0, 96, VIEW.width, VIEW.height - 96);
+  ctx.fillStyle = PAPER;
+  roundRect(ctx, 110, 150, 640, 540, 18);
+  ctx.fill();
+  ctx.strokeStyle = ACCENT;
+  ctx.lineWidth = 3;
+  ctx.stroke();
   if (won) drawLanternTrophy(ctx, cx - 238, 212);
   text(ctx, won ? 'LANTERNS WIN' : `${TEAMS[1].name} WIN`,
     cx + (won ? 24 : 0), 212, 46, won ? '#b8860b' : INK, 'center', 900);
@@ -347,4 +369,180 @@ function drawLanternTrophy(ctx, x, y) {
   roundRect(ctx, x - 13, y + 18, 26, 7, 3); ctx.fill();
   ctx.fillStyle = '#39434b';
   roundRect(ctx, x - 20, y + 27, 40, 9, 3); ctx.fill();
+}
+
+// ---- shot replay ------------------------------------------------------------
+// One delivery replayed from its ShotResult: the thrown stone's real
+// path, the target's dashed BEFORE outline, the first-contact cross,
+// where everything finished, and the count change the rules computed
+// on the two fields. Nothing here is posed — move a stone in the
+// simulation and every mark on this screen moves with it.
+
+function replayChip(ctx, label, x, y, color, fill) {
+  ctx.font = font(12, 900);
+  const w = ctx.measureText(label).width + 18;
+  ctx.fillStyle = fill;
+  roundRect(ctx, x - w / 2, y - 12, w, 24, 12);
+  ctx.fill();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  text(ctx, label, x, y + 1, 12, color, 'center', 900);
+  return w;
+}
+
+function countPhrase(count) {
+  if (count.tied) return 'TIED';
+  if (count.team === -1) return 'EMPTY';
+  return `${TEAMS[count.team].short} ${count.points}`;
+}
+
+export function drawShotReplay(ctx, state) {
+  const result = state.shotResult || state.lastShotResult;
+  ctx.drawImage(iceTexture(), 0, 0);
+  drawFgzChip(ctx, state);
+  if (!result) { drawScoreboard(ctx, state); drawControlBar(ctx, state); return; }
+
+  const beforeById = new Map(result.beforePositions.map((p) => [p.id, p]));
+  const afterById = new Map(result.afterPositions.map((p) => [p.id, p]));
+  const targetBefore = result.targetId != null
+    ? beforeById.get(result.targetId) : null;
+  const targetAfter = result.targetId != null
+    ? afterById.get(result.targetId) : null;
+  const targetRemoved = Boolean(targetAfter && targetAfter.removed);
+
+  // The thrown stone's actual path, hack to rest.
+  if (result.path && result.path.length > 1) {
+    ctx.strokeStyle = 'rgba(215,38,61,0.55)';
+    ctx.lineWidth = 3;
+    ctx.setLineDash([2, 9]);
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    result.path.forEach((p, i) => {
+      if (i === 0) ctx.moveTo(p.x, p.y);
+      else ctx.lineTo(p.x, p.y);
+    });
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  // Where the target went: a dashed exit line to its real final
+  // position, clamped to the sheet edge when it left play.
+  if (targetBefore && targetAfter &&
+      Math.hypot(targetAfter.x - targetBefore.x,
+        targetAfter.y - targetBefore.y) > 4) {
+    const exitX = Math.min(targetAfter.x, SHEET.right - 12);
+    const exitY = Math.max(SHEET.top + 14,
+      Math.min(SHEET.bottom - 14, targetAfter.y));
+    ctx.strokeStyle = 'rgba(184,134,11,0.85)';
+    ctx.lineWidth = 3;
+    ctx.setLineDash([8, 7]);
+    ctx.beginPath();
+    ctx.moveTo(targetBefore.x, targetBefore.y);
+    ctx.lineTo(exitX, exitY);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    const ang = Math.atan2(exitY - targetBefore.y, exitX - targetBefore.x);
+    ctx.beginPath();
+    ctx.moveTo(exitX, exitY);
+    ctx.lineTo(exitX - 14 * Math.cos(ang - 0.45),
+      exitY - 14 * Math.sin(ang - 0.45));
+    ctx.lineTo(exitX - 14 * Math.cos(ang + 0.45),
+      exitY - 14 * Math.sin(ang + 0.45));
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(184,134,11,0.9)';
+    ctx.fill();
+  }
+
+  // The field after, counting badges on.
+  const counting = currentScore(state.stones);
+  const counterIds = new Map(counting.counters.map((s, i) => [s.id, i + 1]));
+  for (const stone of state.stones) {
+    if (stone.removed) continue;
+    drawStone(ctx, stone, {
+      counting: counterIds.has(stone.id),
+      badge: counterIds.get(stone.id),
+      time: state.time || 0,
+    });
+  }
+
+  // BEFORE: the target where it sat when the stone was released.
+  if (targetBefore) {
+    ctx.beginPath();
+    ctx.arc(targetBefore.x, targetBefore.y, SHEET.stoneR + 3, 0, Math.PI * 2);
+    ctx.strokeStyle = '#b8860b';
+    ctx.lineWidth = 3.5;
+    ctx.setLineDash([7, 5]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.strokeStyle = 'rgba(184,134,11,0.7)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(targetBefore.x + 14, targetBefore.y - SHEET.stoneR - 4);
+    ctx.lineTo(targetBefore.x + 34, targetBefore.y - 52);
+    ctx.stroke();
+    replayChip(ctx,
+      `BEFORE · ${TEAMS[targetBefore.team].short} SHOT STONE`,
+      targetBefore.x + 58, targetBefore.y - 64,
+      '#8a5a00', 'rgba(255,248,220,0.96)');
+  }
+
+  // First contact, marked where the granite actually met.
+  if (result.contact) {
+    const { x, y } = result.contact;
+    ctx.strokeStyle = '#ffb703';
+    ctx.lineWidth = 5;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(x - 13, y - 13); ctx.lineTo(x + 13, y + 13);
+    ctx.moveTo(x + 13, y - 13); ctx.lineTo(x - 13, y + 13);
+    ctx.stroke();
+  }
+
+  // AFTER: the thrown stone where it finished, ringed.
+  if (result.actualRest && !result.actualRest.removed) {
+    ctx.beginPath();
+    ctx.arc(result.actualRest.x, result.actualRest.y, SHEET.stoneR + 8,
+      0, Math.PI * 2);
+    ctx.strokeStyle = '#2e9e6b';
+    ctx.lineWidth = 3.5;
+    ctx.stroke();
+    replayChip(ctx, '✕ FIRST CONTACT → AFTER',
+      result.actualRest.x - 42, result.actualRest.y + 52,
+      '#1d6b45', 'rgba(232,248,240,0.96)');
+  }
+  if (targetRemoved) {
+    replayChip(ctx, 'OUT OF PLAY',
+      SHEET.right - 86, (targetAfter ? targetAfter.y : SHEET.centerY) + 42,
+      '#8a5a00', 'rgba(255,248,220,0.96)');
+  }
+
+  // The verdict panel on the quiet end of the sheet: call, count
+  // change in type big enough to read at contact-sheet size, and what
+  // the collision did — all read off the ShotResult.
+  const call = SHOT_TYPES.find((s) => s.id === state.shotType);
+  ctx.fillStyle = 'rgba(244,251,255,0.96)';
+  roundRect(ctx, 64, 196, 452, 196, 16);
+  ctx.fill();
+  ctx.strokeStyle = ACCENT;
+  ctx.lineWidth = 3;
+  ctx.stroke();
+  ctx.fillStyle = '#d7263d';
+  roundRect(ctx, 64, 196, 452, 10, 5);
+  ctx.fill();
+  text(ctx, `${call ? call.name : 'SHOT'} REPLAY`, 92, 240, 30, INK, 'left', 900);
+  text(ctx, `${countPhrase(result.beforeCount)} → ${countPhrase(result.afterCount)}`,
+    92, 292, 48, '#d7263d', 'left', 900);
+  const verdict = result.ruleResult.violation
+    ? 'FGZ VIOLATION — FIELD RESTORED'
+    : targetRemoved && result.actualRest && !result.actualRest.removed
+      ? 'COUNTER REMOVED · HIT AND ROLL'
+      : targetRemoved ? 'COUNTER REMOVED'
+        : result.contact ? 'CONTACT MADE' : 'NO CONTACT';
+  text(ctx, verdict, 92, 332, 17, '#0e4d73', 'left', 900);
+  text(ctx, `END ${state.match.end} OF ${MATCH.ends} · SAME MATCH, REPLAYED`,
+    92, 360, 13, '#47657a', 'left', 800);
+
+  drawScoreboard(ctx, state);
+  drawControlBar(ctx, state);
 }

@@ -7,7 +7,32 @@
 // same delivery. Player sweeping stays the player's own hand.
 
 import { SHEET } from './config.js';
-import { effectiveFriction } from './physics.js';
+import { GHOST_STONE_ID, effectiveFriction } from './physics.js';
+
+// The player's brush plan: a chosen sweeping window down the sheet.
+// The aim preview simulates the selected window with the same physics
+// step as the live stone, so the bold PLAN line is a real future, and
+// the two faint extremes (never / always) frame what the window buys.
+// Sweeping live stays the player's hand; the plan is the intention the
+// preview prices, not an autopilot.
+export const BRUSH_PLANS = [
+  { id: 'early', label: 'EARLY', fromX: 360, untilX: 560 },
+  { id: 'mid', label: 'MID-SHEET', fromX: 520, untilX: 680 },
+  { id: 'late', label: 'LATE', fromX: 680, untilX: 860 },
+];
+
+export function brushPlanById(id) {
+  return BRUSH_PLANS.find((p) => p.id === id) || BRUSH_PLANS[1];
+}
+
+// Per-substep predicate for preview simulations: brushes down only
+// while the ghost is inside the plan window. The ghost id check keeps
+// the plan from sweeping other stones a collision sets moving.
+export function plannedSweepPredicate(plan) {
+  const { fromX, untilX } = plan || BRUSH_PLANS[1];
+  return (stone) => stone.id === GHOST_STONE_ID &&
+    stone.x >= fromX && stone.x < untilX;
+}
 
 function iceOf(context) {
   return context && typeof context === 'object'

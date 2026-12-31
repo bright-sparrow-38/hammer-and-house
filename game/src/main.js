@@ -13,6 +13,7 @@ import { dailyLabel, makeRng } from './rng.js';
 import { drawScene } from './render.js';
 import { createMatchController } from './match-controller.js';
 import { stageShot } from './staging.js';
+import { brushPlanById } from './sweeping-policy.js';
 
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
@@ -36,6 +37,8 @@ const state = {
   aimAngle: 0,
   preview: null,
   previewSwept: null,
+  previewPlanned: null,
+  brushPlan: brushPlanById('mid'),
   message: '',
   subMessage: '',
   banner: '',
@@ -79,12 +82,13 @@ function banner(message, seconds = 2.6) {
 
 const controller = createMatchController(state, { say, banner });
 const {
-  refreshPreview, startMatch, beginEnd, finishMatch, update,
-  chooseShot, playerDeliver,
+  refreshPreview, cycleBrushPlan, startMatch, beginEnd, finishMatch,
+  update, chooseShot, playerDeliver,
 } = controller;
 
-// Screenshot staging: ?shot=play|aim|codex|clear replays one fixed
-// delivery deterministically (see staging.js) and freezes the result.
+// Screenshot staging: ?shot=play|aim|takeout|clear replays fixed
+// deliveries deterministically (see staging.js) and freezes the
+// result; ?shot=codex still opens the codex over the aim frame.
 const shotName = params.get('shot');
 if (shotName) {
   Object.assign(state, stageShot(shotName));
@@ -179,6 +183,7 @@ addEventListener('keydown', (event) => {
   if (state.screen !== 'play' || state.phase !== 'aim') return;
   if (key === 'q') { state.spin = -1; refreshPreview(); }
   if (key === 'e') { state.spin = 1; refreshPreview(); }
+  if (key === 't') cycleBrushPlan();
   if (key === 'arrowup' || key === 'w') {
     state.weight = Math.min(100, state.weight + 1.5); refreshPreview();
   }
@@ -216,6 +221,8 @@ function activate(id, point) {
   } else if (id.startsWith('spin:')) {
     state.spin = Number(id.split(':')[1]);
     refreshPreview();
+  } else if (id === 'brushPlan') {
+    cycleBrushPlan();
   } else if (id === 'weight') {
     draggingWeight = true;
     const bar = state.hit.find((h) => h.id === 'weight');

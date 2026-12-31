@@ -230,6 +230,29 @@ export function recordEnd(match, result) {
   return match;
 }
 
+// The stakes on the hammer stone, derived from the match state alone:
+// in the last regulation end (or an extra end), with one stone left in
+// the end and the hammer team not already ahead, how many points must
+// the hammer team score in this end to win the match outright, and what
+// is counting right now. Null whenever the last stone does not decide
+// the match, so no screen can claim a decider that is not one. Scoring
+// `needed` wins; scoring one fewer at best ties and plays an extra end.
+export function finalStoneStakes(match, stones) {
+  if (!match || match.over || match.end < MATCH.ends) return null;
+  if (match.stonesThrown < MATCH.stonesPerEnd * 2 - 1) return null;
+  const team = match.hammer;
+  const needed = match.score[1 - team] - match.score[team] + 1;
+  if (needed < 1) return null;
+  const counting = currentScore(stones);
+  return {
+    team,
+    needed,
+    countingTeam: counting.team,
+    countingPoints: counting.points,
+    tied: counting.tied,
+  };
+}
+
 export function endLabel(match) {
   return match.end > MATCH.ends
     ? `EXTRA END ${match.end - MATCH.ends}`

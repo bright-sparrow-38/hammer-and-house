@@ -23,14 +23,11 @@ export function iceTexture() {
   arena.addColorStop(1, '#082238');
   ctx.fillStyle = arena;
   ctx.fillRect(0, 0, VIEW.width, VIEW.height);
-  // Crowd speckle in the stands above and below the sheet.
-  for (let i = 0; i < 2600; i++) {
-    const top = rng() < 0.5;
-    const x = rng() * VIEW.width;
-    const y = top ? 96 + rng() * 46 : 690 + rng() * 96;
-    ctx.fillStyle = `hsla(${Math.floor(rng() * 360)},45%,${58 + rng() * 30}%,0.5)`;
-    ctx.fillRect(x, y, 3, 3);
-  }
+  // Tiered stands above and below the sheet: three seat rows a side,
+  // seeded occupants in muted club colours, aisles left dark. Rows,
+  // not speckle — at contact-sheet size it reads as an arena bowl.
+  drawStands(ctx, rng, 100, 3);
+  drawStands(ctx, rng, 692, 8);
 
   // One row of advertising boards above the ice; below it the crowd and
   // the control bar carry the frame, no duplicated strip.
@@ -77,6 +74,30 @@ export function iceTexture() {
   return c;
 }
 
+function drawStands(ctx, rng, y0, rows) {
+  const palette = ['#31597a', '#7a4a52', '#8a7a4a', '#4a6a72', '#5a5a7a',
+    '#6a4a3a', '#3a6a5a'];
+  for (let row = 0; row < rows; row++) {
+    const y = y0 + row * 12;
+    // Row tread, a shade lighter toward the ice.
+    ctx.fillStyle = row % 2 ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.14)';
+    ctx.fillRect(0, y, VIEW.width, 12);
+    const offset = row % 2 ? 8 : 0;
+    for (let x = 6 + offset; x < VIEW.width - 12; x += 17) {
+      if (x % 204 < 17) continue; // aisle
+      if (rng() < 0.22) continue; // empty seat
+      ctx.fillStyle = palette[Math.floor(rng() * palette.length)];
+      ctx.globalAlpha = 0.55 + rng() * 0.4;
+      roundRect(ctx, x, y + 2, 12, 8, 3);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+  }
+  // Rail between stands and boards.
+  ctx.fillStyle = 'rgba(190,220,240,0.35)';
+  ctx.fillRect(0, y0 + rows * 12, VIEW.width, 2);
+}
+
 function drawBoards(ctx, y, top) {
   const h = 28;
   const segW = (SHEET.right - SHEET.left + 24) / BOARDS.length;
@@ -97,8 +118,7 @@ function drawSheetMarkings(ctx) {
   // Free guard zone tint, hog line to tee line outside the house.
   ctx.fillStyle = 'rgba(14,127,184,0.07)';
   ctx.fillRect(SHEET.hogX, top, SHEET.teeX - SHEET.hogX, bottom - top);
-  text(ctx, 'FREE GUARD ZONE', (SHEET.hogX + SHEET.teeX) / 2, top + 16, 13,
-    'rgba(14,90,130,0.75)', 'center', 800);
+  // (The zone's status label is live HUD furniture — drawFgzChip.)
 
   // House rings: blue 12-foot, white, red 4-foot, white button.
   const rings = [
@@ -143,18 +163,20 @@ function drawSheetMarkings(ctx) {
   roundRect(ctx, SHEET.hackX - 26, centerY - 34, 30, 12, 4); ctx.fill();
   roundRect(ctx, SHEET.hackX - 26, centerY + 22, 30, 12, 4); ctx.fill();
   text(ctx, 'HACK', SHEET.hackX - 11, centerY - 52, 11, 'rgba(18,48,63,0.6)', 'center', 800);
-  // Painted rink crest at centre ice, under the frost.
+  // Painted rink crest at centre ice, deep under the frost: a whisper
+  // of club identity that never competes with a running stone, a
+  // brush trail or a preview line crossing it.
   ctx.beginPath();
-  ctx.arc(452, centerY, 96, 0, Math.PI * 2);
-  ctx.strokeStyle = 'rgba(14,127,184,0.20)';
-  ctx.lineWidth = 5;
+  ctx.arc(452, centerY, 84, 0, Math.PI * 2);
+  ctx.strokeStyle = 'rgba(14,127,184,0.10)';
+  ctx.lineWidth = 4;
   ctx.stroke();
   ctx.beginPath();
-  ctx.arc(452, centerY, 78, 0, Math.PI * 2);
-  ctx.strokeStyle = 'rgba(215,38,61,0.16)';
+  ctx.arc(452, centerY, 68, 0, Math.PI * 2);
+  ctx.strokeStyle = 'rgba(215,38,61,0.08)';
   ctx.lineWidth = 3;
   ctx.stroke();
-  text(ctx, 'LANTERN', 452, centerY - 22, 30, 'rgba(14,77,115,0.28)', 'center', 900);
-  text(ctx, 'ICE CLUB', 452, centerY + 12, 30, 'rgba(14,77,115,0.28)', 'center', 900);
-  text(ctx, 'EST. 2026', 452, centerY + 42, 14, 'rgba(14,77,115,0.30)', 'center', 800);
+  text(ctx, 'LANTERN', 452, centerY - 18, 24, 'rgba(14,77,115,0.14)', 'center', 900);
+  text(ctx, 'ICE CLUB', 452, centerY + 10, 24, 'rgba(14,77,115,0.14)', 'center', 900);
+  text(ctx, 'EST. 2026', 452, centerY + 34, 12, 'rgba(14,77,115,0.16)', 'center', 800);
 }
