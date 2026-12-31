@@ -39,13 +39,20 @@ export function drawEndSummary(ctx, state) {
     state.match.over ? 'FINAL SCORE' : 'NEXT END', { fill: '#0e7fb8', size: 18 });
 }
 
-// The classic curling scoreboard grid: one column per end, hammer dot under
-// the team that held last stone, totals at the right.
+// The classic curling scoreboard grid: one column per end under its
+// END number, an H in the cell of the team that held last stone (readable
+// at contact-sheet size, unlike a dot), totals at the right.
 export function drawMiniScoreGrid(ctx, state, cx, cy) {
   const ends = state.match.endScores;
   const cols = Math.max(MATCH.ends, ends.length);
   const cw = 44;
   const x0 = cx - ((cols + 1) * cw) / 2;
+  for (let e = 0; e < cols; e++) {
+    text(ctx, String(e + 1), x0 + e * cw + (cw - 4) / 2, cy - 24, 13,
+      '#7b97a8', 'center', 900);
+  }
+  text(ctx, 'END', x0 - 8, cy - 24, 11, '#7b97a8', 'right', 900);
+  text(ctx, 'TOT', x0 + cols * cw + 16, cy - 24, 11, '#7b97a8', 'center', 900);
   [0, 1].forEach((team) => {
     const y = cy + team * 30;
     text(ctx, TEAMS[team].short, x0 - 8, y, 14, TEAMS[team].stoneDark, 'right', 900);
@@ -58,10 +65,10 @@ export function drawMiniScoreGrid(ctx, state, cx, cy) {
       if (rec) {
         text(ctx, String(rec.points[team]), x + (cw - 4) / 2, y, 16, INK, 'center', 800);
         if (rec.hammer === team) {
-          ctx.beginPath();
-          ctx.arc(x + cw - 12, y + 8, 3.5, 0, Math.PI * 2);
           ctx.fillStyle = '#ffb703';
+          roundRect(ctx, x + cw - 17, y + 2, 13, 11, 3);
           ctx.fill();
+          text(ctx, 'H', x + cw - 10.5, y + 8, 9, '#3a2c00', 'center', 900);
         }
       }
     }
@@ -179,7 +186,7 @@ export function drawCodex(ctx, state) {
     'Closest stone scores, one per stone nearer than their best. Dead level is a measured tie: nobody counts.',
     'Hammer is the last stone: scoring hands it over, a blank end keeps it.',
     'Hog line: stop short of it untouched and the stone is removed.',
-    'Free guard zone: for five stones, guards between hog and tee cannot be knocked out — replaced, and your stone goes.',
+    'Free guard zone (simplified, no no-tick): for five stones, an opponent guard cannot be knocked out of play — field restored, your stone goes. Into the house is legal.',
     'Sweeping reduces friction and curl in this simulation, so the stone travels farther and straighter.',
   ];
   let ruleY = ry + 24;
@@ -268,7 +275,7 @@ export function drawSummary(ctx, state) {
       : null)
     .filter(Boolean)
     .join(' · ');
-  text(ctx, '● = held the hammer that end' + (stealNote ? ` · ${stealNote}` : ''),
+  text(ctx, 'H = held the hammer that end' + (stealNote ? ` · ${stealNote}` : ''),
     cx, 428, 13, '#7b97a8', 'center', 600);
 
   const stats = [

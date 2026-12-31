@@ -10,7 +10,8 @@ import {
   applyDeliveryRulings, currentScore, newMatch, recordEnd, settleEnd,
   teamToThrow,
 } from '../game/src/rules.js';
-import { aiWantsSweep, chooseCall, planDelivery } from '../game/src/ai.js';
+import { chooseCall, planDelivery } from '../game/src/ai.js';
+import { sweepingPredicate } from '../game/src/sweeping-policy.js';
 import { makeRng } from '../game/src/rng.js';
 
 // The controller's per-end ice schedule, mirrored so headless ends run
@@ -37,9 +38,13 @@ export function playMatch({ seed = 1, rivals, rivalIndex = 1 }) {
       throwOrder.push(team);
       const rival = rivals[team];
       const call = chooseCall(stones, match, rival, rng, team);
-      const plan = planDelivery(stones, call, rival, rng, physics, team);
+      const plan = planDelivery(stones, call, rival, rng, physics, team, {
+        stonesThrown: match.stonesThrown,
+        hammer: match.hammer,
+        end: match.end,
+      });
       const snapshot = stones.filter((s) => !s.removed)
-        .map((s) => ({ id: s.id, team: s.team, x: s.x, y: s.y, removed: false }));
+        .map((s) => ({ ...s }));
       const stone = makeStone(team, SHEET.hackX, SHEET.centerY);
       stone.vx = Math.cos(plan.angle) * plan.speed;
       stone.vy = Math.sin(plan.angle) * plan.speed;
@@ -48,10 +53,10 @@ export function playMatch({ seed = 1, rivals, rivalIndex = 1 }) {
       stone.delivered = true;
       stones.push(stone);
       match.stonesThrown++;
+      const sweep = sweepingPredicate(plan.sweepPlan.callType, physics,
+        plan.sweepPlan.planSweep, team);
       for (let t = 0; t < 25 && stones.some((s) => s.moving && !s.removed); t += 1 / 60) {
-        const sweeping = aiWantsSweep(stone, plan.call, physics,
-          plan.sweeping, team);
-        stepStones(stones, 1 / 60, sweeping ? stone.id : -1, physics);
+        stepStones(stones, 1 / 60, sweep, physics);
       }
       applyDeliveryRulings(stones, stone, snapshot, match.stonesThrown);
       const st = stats[team];

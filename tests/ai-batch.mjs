@@ -9,10 +9,16 @@
 
 import { SHEET } from '../game/src/config.js';
 import { RIVALS } from '../game/src/teams.js';
-import { makeStone } from '../game/src/physics.js';
-import { currentScore, inFreeGuardZone, newMatch } from '../game/src/rules.js';
+import {
+  makePhysicsContext, makeStone, stepStones,
+} from '../game/src/physics.js';
+import {
+  applyDeliveryRulings, currentScore, inFreeGuardZone, newMatch,
+} from '../game/src/rules.js';
 import { chooseCall, planDelivery, solveShot } from '../game/src/ai.js';
 import { simulateShot } from '../game/src/preview.js';
+import { sweepingPredicate } from '../game/src/sweeping-policy.js';
+import { consequenceText } from '../game/src/hud.js';
 import { makeRng } from '../game/src/rng.js';
 import { playMatch } from './headless.mjs';
 
@@ -143,6 +149,86 @@ check('empty house early: a draw-weight call, never a takeout',
   const world = meanError(RIVALS[3], 42);
   check('executed landing error shrinks with difficulty',
     world < club, `club ${club.toFixed(0)}px vs world ${world.toFixed(0)}px`);
+}
+
+// --- formal rulings inside the search -------------------------------------
+{
+  // Clearing the opponent guard is the call: on the fifth stone the
+  // solver must not plan the violation (it regenerates a legal call);
+  // on the sixth the same clear is legal and stays a takeout.
+  const guard = makeStone(0, SHEET.hogX + 70, SHEET.centerY);
+  // A peel-weight intent whose contact candidates knock the guard out
+  // of play: priced as a violation on stone five, legal on stone six.
+  const intent = {
+    type: 'takeout', target: guard, team: 1,
+    aim: { x: guard.x, y: guard.y }, stopAt: null,
+    baseSpeed: 660, spin: 1,
+  };
+  const fifth = solveShot([guard], { type: 'takeout', target: guard, intent },
+    1, 1, { stonesThrown: 4, hammer: 1, end: 3 });
+  check('AI fifth-stone plan avoids the FGZ violation',
+    !fifth.violation && fifth.intent.type !== 'takeout',
+    `intent ${fifth.intent.type}`);
+  const sixth = solveShot([guard], { type: 'takeout', target: guard, intent },
+    1, 1, { stonesThrown: 5, hammer: 1, end: 3 });
+  check('AI sixth-stone plan may clear the guard',
+    !sixth.violation && sixth.intent.type === 'takeout' &&
+    Boolean(sixth.contact));
+}
+{
+  // Search and execution replay the identical sweeping policy: same
+  // solved inputs at three ice factors land within 2px, sweep the same
+  // number of substeps, and take the same ruling.
+  for (const ice of [0.96, 1, 1.04]) {
+    const counter = house(0, 0, 0);
+    const solved = solveShot([counter], { type: 'freeze', target: counter },
+      ice, 1, { stonesThrown: 8, hammer: 1, end: 3 });
+    const predicate = sweepingPredicate('freeze', ice, solved.sweeping, 1);
+    const searched = simulateShot([counter], 1, solved.angle, solved.speed,
+      solved.spin, predicate, ice);
+    const liveCounter = { ...counter };
+    const live = makeStone(1, SHEET.hackX, SHEET.centerY);
+    live.vx = Math.cos(solved.angle) * solved.speed;
+    live.vy = Math.sin(solved.angle) * solved.speed;
+    live.spin = solved.spin;
+    live.moving = true;
+    live.delivered = true;
+    const field = [liveCounter, live];
+    const snapshot = [{ ...liveCounter }];
+    let liveSweepSteps = 0;
+    const livePredicate = (s) => {
+      const on = predicate(s);
+      if (on && s === live) liveSweepSteps++;
+      return on;
+    };
+    const ctx = makePhysicsContext(ice);
+    for (let t = 0; t < 25 && field.some((s) => s.moving && !s.removed);
+         t += 1 / 60) {
+      stepStones(field, 1 / 60, livePredicate, ctx);
+    }
+    const ruling = applyDeliveryRulings(field, live, snapshot, 9);
+    check(`AI searched and executed freeze agree at ice ${ice}`,
+      Math.hypot(live.x - searched.finalRest.x,
+        live.y - searched.finalRest.y) < 2 &&
+      liveSweepSteps === searched.sweepSteps && !ruling.violation,
+      `rest ${live.x.toFixed(1)},${live.y.toFixed(1)} vs ` +
+      `${searched.finalRest.x.toFixed(1)},${searched.finalRest.y.toFixed(1)} ` +
+      `sweep ${liveSweepSteps}/${searched.sweepSteps}`);
+  }
+}
+{
+  // Sitting two, removing one counter leaves one: the HUD consequence
+  // quotes the simulated count, never a promised zero.
+  const text = consequenceText({
+    shotType: 'takeout',
+    previewOutcome: {
+      before: { team: 1, points: 2, tied: false },
+      after: { team: 1, points: 1, tied: false },
+      contact: null, violation: false, hogged: false,
+    },
+  });
+  check('takeout consequence against sitting two reads 2 to 1',
+    text.includes('FRO 2 → FRO 1') && !text.includes('becomes 0'), text);
 }
 
 // --- fixed-seed batch per difficulty --------------------------------------

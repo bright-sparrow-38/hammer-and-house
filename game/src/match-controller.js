@@ -12,12 +12,13 @@ import {
   anyMoving, curlAccel, effectiveFriction, makePhysicsContext,
   makeStone, speedOf, stepStones,
 } from './physics.js';
-import { landingRange, previewPath } from './preview.js';
+import { landingRange, previewPath, simulateShot } from './preview.js';
+import { sweepingPredicate } from './sweeping-policy.js';
 import {
   applyDeliveryRulings, currentScore, newMatch, recordEnd, settleEnd,
   teamToThrow,
 } from './rules.js';
-import { aiWantsSweep, chooseCall, describeCall, planDelivery } from './ai.js';
+import { chooseCall, describeCall, planDelivery } from './ai.js';
 import {
   collisionSound, crowdSound, releaseSound, slideSound, sweepSound,
 } from './audio.js';
@@ -39,6 +40,24 @@ export function createMatchController(state, { say, banner }) {
       state.weight, state.spin, false, state.physics);
     state.previewSwept.range = landingRange(state.stones, 0, state.aimAngle,
       state.weight, state.spin, true, state.physics);
+    // The honest consequence: the no-sweep delivery played out through
+    // the formal rulings, scored before and after. The HUD quotes this
+    // simulated count change, never a fixed "becomes 0".
+    const snapshot = state.stones.filter((s) => !s.removed)
+      .map((s) => ({ ...s }));
+    const sim = simulateShot(state.stones, 0, state.aimAngle, speed,
+      state.spin, false, state.physics);
+    const ruling = applyDeliveryRulings(sim.stones, sim.ghost, snapshot,
+      state.match.stonesThrown + 1);
+    state.previewOutcome = {
+      before: currentScore(state.stones),
+      after: currentScore(sim.stones),
+      contact: sim.firstContact,
+      violation: Boolean(ruling.violation),
+      hogged: ruling.hogged,
+      ghostRemoved: sim.ghost.removed,
+      finalRest: sim.finalRest,
+    };
   }
 
   function startMatch(rivalIndex, daily = false) {
@@ -102,23 +121,34 @@ export function createMatchController(state, { say, banner }) {
     stone.spin = spin;
     stone.moving = true;
     stone.delivered = true;
-    // Snapshot for the free-guard-zone ruling once everything stops.
+    // Full pre-delivery snapshot: a free-guard violation restores the
+    // whole field from it, every stone and every field.
     state.fgzSnapshot = state.stones
       .filter((s) => !s.removed)
-      .map((s) => ({ id: s.id, team: s.team, x: s.x, y: s.y, removed: false }));
+      .map((s) => ({ ...s }));
     state.opponentsBefore = state.stones.filter((s) => s.team === 1 && !s.removed).length;
-    // Remember what the preview promised so the result can be explained:
-    // predicted rest (unswept and swept), release weight and turn.
-    const plan = team === 0 && state.preview
-      ? { predicted: state.preview.rest, predictedSwept: state.previewSwept?.rest }
-      : { predicted: previewPath(state.stones, team, angle, speed, spin, false, state.physics).rest,
-          predictedSwept: previewPath(state.stones, team, angle, speed, spin, true, state.physics).rest };
+    // Remember what the simulation promised so the result can be
+    // explained like-for-like: final rest AND first contact, for the
+    // unswept and swept futures. A contact point is never compared
+    // against a final resting place.
+    const unswept = simulateShot(state.stones, team, angle, speed, spin,
+      false, state.physics);
+    const swept = simulateShot(state.stones, team, angle, speed, spin,
+      true, state.physics);
+    const plan = {
+      predicted: unswept.finalRest,
+      predictedContact: unswept.firstContact,
+      predictedSwept: swept.finalRest,
+      predictedSweptContact: swept.firstContact,
+    };
     state.deliveryPlan = {
       ...plan, team, speed, spin,
       weight: Math.round(WEIGHT.weightFor(speed)),
       releaseSpeed: speed,
     };
     state.sweepSeconds = 0;
+    state.sweepSteps = 0;
+    state.actualContact = null;
     state.collisionCount = 0;
     state.shotReport = null;
     state.physics.remainder = 0; // each delivery starts on a clean step grid
@@ -156,9 +186,9 @@ export function createMatchController(state, { say, banner }) {
     const { violation, hogged } = applyDeliveryRulings(
       state.stones, stone, state.fgzSnapshot, state.match.stonesThrown);
     if (violation) {
-      banner(violation.guards.length > 1
-        ? `FREE GUARD ZONE — ${violation.guards.length} guards replaced, thrown stone removed`
-        : 'FREE GUARD ZONE — guard replaced, thrown stone removed', 3.4);
+      const restored = violation.restoredStones
+        ? violation.restoredStones.length : violation.guards.length;
+      banner(`FREE GUARD ZONE — field restored (${restored} stones), thrown stone removed`, 3.4);
     } else if (hogged) {
       banner('HOGGED — short of the hog line, stone removed', 3);
     }
@@ -169,22 +199,61 @@ export function createMatchController(state, { say, banner }) {
         if (!saveCareer(state.career).ok) warnSaveFailed();
       }
     }
-    // Predicted vs actual: where the preview said it would stop, where it
-    // stopped, and why — sweep time, contact, or the curl doing its work.
+    // Predicted vs actual, like for like. A penalised or removed stone
+    // gets its ruling, not a fake pixel offset. A contact delivery
+    // compares first contact with first contact; only a clean delivery
+    // compares final rest with final rest. Sweeping between the two
+    // futures is a different input, named as such, not a physics error.
     if (stone && state.deliveryPlan) {
       const plan = state.deliveryPlan;
       const actual = { x: stone.x, y: stone.y };
-      const offset = Math.hypot(actual.x - plan.predicted.x, actual.y - plan.predicted.y);
+      const sweptInput = state.sweepSeconds > 0.4;
+      const predictedContact = sweptInput
+        ? plan.predictedSweptContact : plan.predictedContact;
+      const predictedRest = sweptInput
+        ? plan.predictedSwept : plan.predicted;
+      let offset = null;
+      let kind = 'rest';
       const reasons = [];
-      if (state.collisionCount > 0) reasons.push(`${state.collisionCount} contact${state.collisionCount > 1 ? 's' : ''} moved it`);
-      if (state.sweepSeconds > 0.4) reasons.push(`swept ${state.sweepSeconds.toFixed(1)}s: farther, straighter`);
-      if (stone.removed) reasons.push('out of play');
-      if (reasons.length === 0) reasons.push(offset < 24 ? 'on the preview line' : 'curl took it off line');
+      if (violation) {
+        kind = 'fgz';
+        reasons.push('FGZ — field restored');
+      } else if (hogged) {
+        kind = 'hogged';
+        reasons.push('HOGGED — removed');
+      } else if (stone.removed) {
+        kind = 'out';
+        reasons.push('OUT — removed');
+      } else if (predictedContact && state.actualContact) {
+        kind = 'contact';
+        offset = Math.round(Math.hypot(
+          state.actualContact.x - predictedContact.x,
+          state.actualContact.y - predictedContact.y));
+        reasons.push(`contact ${offset}px from predicted contact`);
+        if (state.collisionCount > 1) {
+          reasons.push(`${state.collisionCount} contacts in the chain`);
+        }
+      } else if (state.actualContact) {
+        kind = 'contact';
+        reasons.push('unpredicted contact moved it');
+      } else {
+        offset = Math.round(Math.hypot(
+          actual.x - predictedRest.x, actual.y - predictedRest.y));
+        reasons.push(offset < 24
+          ? 'stopped on the preview line'
+          : `stopped ${offset}px from predicted rest`);
+      }
+      if (sweptInput && kind !== 'fgz') {
+        reasons.push(`swept ${state.sweepSeconds.toFixed(1)}s (swept future)`);
+      }
       state.shotReport = {
         team: plan.team, weight: plan.weight,
-        predicted: plan.predicted, predictedSwept: plan.predictedSwept,
-        actual, offset: Math.round(offset),
+        predicted: predictedRest, predictedSwept: plan.predictedSwept,
+        predictedContact, actual,
+        actualContact: state.actualContact,
+        offset, kind,
         sweepSeconds: state.sweepSeconds,
+        sweepSteps: state.sweepSteps,
         collisions: state.collisionCount,
         reason: reasons.join(' · '),
       };
@@ -236,26 +305,54 @@ export function createMatchController(state, { say, banner }) {
       if (state.aiTimer <= 0) {
         const rival = RIVALS[state.match.rivalIndex];
         const plan = planDelivery(state.stones, state.aiCall, rival,
-          state.rng, state.physics);
+          state.rng, state.physics, 1, {
+            stonesThrown: state.match.stonesThrown,
+            hammer: state.match.hammer,
+            end: state.match.end,
+          });
         state.aiCallType = plan.call;
-        state.aiSweepPlan = plan.sweeping;
+        state.aiSweepPlan = plan.sweepPlan;
+        state.aiPlan = plan;
         deliver(1, plan.angle, plan.speed, plan.spin);
       }
     }
 
     if (state.phase === 'sliding' && state.deliveredStone) {
       const stone = state.deliveredStone;
-      const wantSweep = stone.team === 0
-        ? state.sweepHeld
-        : aiWantsSweep(stone, state.aiCallType || 'draw',
-            state.physics, state.aiSweepPlan);
-      state.sweeping = Boolean(wantSweep && stone.moving && !stone.removed);
+      // The AI replays the solver's sweeping policy at every physics
+      // substep — the identical predicate its search simulated. The
+      // player's brushes are the player's hand, counted the same way.
+      const policy = stone.team === 0
+        ? null
+        : sweepingPredicate(
+            (state.aiSweepPlan && state.aiSweepPlan.callType) ||
+              state.aiCallType || 'draw',
+            state.physics,
+            state.aiSweepPlan ? state.aiSweepPlan.planSweep : false, 1);
+      let sweptThisFrame = false;
+      const sweep = (s) => {
+        const on = s === stone && stone.moving && !stone.removed &&
+          (stone.team === 0 ? Boolean(state.sweepHeld) : policy(s));
+        if (on) {
+          sweptThisFrame = true;
+          state.sweepSteps++;
+          state.sweepSeconds += 1 / 240;
+        }
+        return on;
+      };
+      const events = stepStones(state.stones, dt, sweep, state.physics);
+      state.sweeping = sweptThisFrame && stone.moving && !stone.removed;
       sweepSound(state.sweeping);
-
-      if (state.sweeping) state.sweepSeconds += dt;
-      const events = stepStones(state.stones, dt,
-        state.sweeping ? stone.id : -1, state.physics);
       state.collisionCount += events.length;
+      if (!state.actualContact) {
+        const hit = events.find((e) => e.a === stone || e.b === stone);
+        if (hit) {
+          state.actualContact = {
+            x: stone.x, y: stone.y,
+            hitId: (hit.a === stone ? hit.b : hit.a).id,
+          };
+        }
+      }
       for (const e of events) collisionSound(e.impact);
       // Live telemetry: the numbers on screen are the numbers in the step.
       const speed = speedOf(stone);

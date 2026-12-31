@@ -9,7 +9,7 @@ import {
   GHOST_STONE_ID, makeGhostStone, makePhysicsContext, makeStone,
   speedOf, stepStones, stopStone,
 } from '../game/src/physics.js';
-import { previewPath, simulateShot } from '../game/src/preview.js';
+import { landingRange, previewPath, simulateShot } from '../game/src/preview.js';
 import {
   applyDeliveryRulings, currentScore, freeGuardViolation, newMatch,
   recordEnd, settleEnd, teamToThrow, violatesHogLine,
@@ -107,6 +107,33 @@ for (const f of [0.85, 1, 1.15]) {
     after.id === before.id + 1, `${before.id} -> ${after.id}`);
   check('ghost stone carries the reserved id',
     makeGhostStone(0, 0, 0).id === GHOST_STONE_ID);
+}
+
+// Contact and rest are different events and are reported apart: the
+// preview line ends at first contact, the simulation plays to final
+// rest, and neither masquerades as the other.
+{
+  const target = placed(1, SHEET.houseX, SHEET.centerY);
+  const speed = WEIGHT.speedFor(70);
+  const preview = previewPath([target], 0, 0, speed, 1, false, 1);
+  const sim = simulateShot([target], 0, 0, speed, 1, false, 1);
+  check('preview reports first contact apart from final rest',
+    Boolean(preview.firstContact) &&
+    preview.firstContact.hit.id === target.id &&
+    preview.pathEnd.x === preview.firstContact.x &&
+    Boolean(sim.firstContact) && !sim.timedOut &&
+    Math.hypot(sim.finalRest.x - sim.firstContact.x,
+      sim.finalRest.y - sim.firstContact.y) > 10,
+    JSON.stringify({
+      contact: sim.firstContact && sim.firstContact.x,
+      rest: sim.finalRest.x,
+    }));
+  const range = landingRange([target], 0, 0, 70, 1, false, 1);
+  check('landing range samples five weights and flags contact risk',
+    range.samples.length === 5 && range.contactRisk && range.span >= 0);
+  const open = landingRange([], 0, 0, 40, 1, false, 1);
+  check('landing range on open ice has no contact risk',
+    !open.contactRisk && open.span > 20, `span ${open.span.toFixed(0)}`);
 }
 
 // --- collisions: transfer, angles, zero distance, stopping --------------
@@ -313,9 +340,7 @@ check('touched stone survives the hog line', !violatesHogLine(hogged));
 // --- free guard zone: every disturbed guard, every boundary -------------
 function fgzScene(guardSpecs) {
   const guards = guardSpecs.map(([x, y]) => placed(1, x, y));
-  const snapshot = guards.map((g) => ({
-    id: g.id, team: 1, x: g.x, y: g.y, removed: false,
-  }));
+  const snapshot = guards.map((g) => ({ ...g }));
   const thrown = placed(0, SHEET.houseX, SHEET.centerY);
   thrown.delivered = true;
   return { guards, snapshot, thrown, stones: [...guards, thrown] };
@@ -330,35 +355,84 @@ function fgzScene(guardSpecs) {
     v && v.guards.length === 1 && v.guards[0].id === guards[0].id);
 }
 {
-  // Two guards disturbed by one delivery: both restored, thrown removed,
-  // one ruling. This is the multi-guard case the old code half-fixed.
+  // One guard knocked out triggers the ruling; the other guard, legally
+  // pushed into the house by the same delivery, is restored too because
+  // the whole pre-delivery field comes back — but only the knocked-out
+  // guard is the protected cause.
   const { guards, snapshot, thrown, stones } = fgzScene([
     [SHEET.hogX + 60, SHEET.centerY - 30],
     [SHEET.hogX + 90, SHEET.centerY + 70],
   ]);
-  guards[0].x = SHEET.houseX; guards[0].y = SHEET.centerY; // pushed in
+  guards[0].x = SHEET.houseX; guards[0].y = SHEET.centerY; // pushed in: legal
   guards[1].removed = true;                                 // knocked out
   const { violation } = applyDeliveryRulings(stones, thrown, snapshot, 4);
-  check('FGZ two disturbed guards are both restored',
-    violation && violation.guards.length === 2 &&
+  check('FGZ violation restores the whole field, cause is the removed guard',
+    violation && violation.protectedGuards.length === 1 &&
+    violation.protectedGuards[0].id === guards[1].id &&
+    violation.restoredStones.length === 2 &&
     guards[0].x === snapshot[0].x && guards[0].y === snapshot[0].y &&
     guards[1].x === snapshot[1].x && !guards[1].removed &&
     guards.every((g) => !g.moving && g.vx === 0 && g.vy === 0 && g.spin === 0) &&
     thrown.removed);
 }
 {
-  // One removed, one pushed into the house: still both.
+  // Legal displacement alone is fair play: into the house, sideways, or
+  // ticked back over the hog line while still in play. The fifth stone
+  // is protected; the sixth may clear the guard outright.
   const { guards, snapshot, thrown, stones } = fgzScene([
     [SHEET.hogX + 60, SHEET.centerY],
     [SHEET.hogX + 90, SHEET.centerY - 70],
   ]);
+  guards[0].x = SHEET.houseX - 20; guards[0].y = SHEET.centerY;
+  guards[1].x = SHEET.hogX - 30;
+  check('FGZ legal displacement into house or over hog is no violation',
+    freeGuardViolation(snapshot, stones, thrown, 5) === null);
   guards[0].removed = true;
-  guards[1].x = SHEET.houseX - 20; guards[1].y = SHEET.centerY;
-  const v = freeGuardViolation(snapshot, stones, thrown, 5);
-  check('FGZ removed-plus-promoted guards both count, fifth stone protected',
-    v && v.guards.length === 2);
-  check('FGZ opens on the sixth stone',
+  check('FGZ fifth stone protected, sixth stone may clear',
+    freeGuardViolation(snapshot, stones, thrown, 5) !== null &&
     freeGuardViolation(snapshot, stones, thrown, 6) === null);
+}
+{
+  // Chain collision: two protected guards out, a counter and an own
+  // stone displaced — everything returns to the pre-delivery field.
+  const guardA = placed(1, SHEET.hogX + 60, SHEET.centerY - 40);
+  const guardB = placed(1, SHEET.hogX + 60, SHEET.centerY + 90);
+  const counter = placed(1, SHEET.houseX, SHEET.centerY);
+  const own = placed(0, SHEET.houseX - 60, SHEET.centerY + 60);
+  const field = [guardA, guardB, counter, own];
+  const snapshot = field.map((s) => ({ ...s }));
+  const thrown = placed(0, SHEET.houseX + 40, SHEET.centerY);
+  thrown.delivered = true;
+  guardA.removed = true;
+  guardB.removed = true;
+  counter.x += 120; counter.removed = true;
+  own.x -= 90; own.vx = 50; own.moving = true;
+  const { violation } = applyDeliveryRulings(
+    [...field, thrown], thrown, snapshot, 3);
+  check('FGZ chain collision restores counters and own stones too',
+    violation && violation.protectedGuards.length === 2 &&
+    violation.restoredStones.length === 4 &&
+    field.every((s, i) => s.x === snapshot[i].x && s.y === snapshot[i].y &&
+      !s.removed && !s.moving && s.vx === 0) &&
+    thrown.removed &&
+    currentScore(field).team === 1);
+}
+{
+  // Ticked back over the hog line but still in play: protection is
+  // inherited for the next stone, and knocking it out then violates.
+  const { guards, snapshot, thrown, stones } = fgzScene([
+    [SHEET.hogX + 60, SHEET.centerY],
+  ]);
+  guards[0].x = SHEET.hogX - 25;
+  applyDeliveryRulings(stones, thrown, snapshot, 3);
+  check('FGZ guard ticked over hog keeps protection',
+    guards[0].fgzProtected === true && !guards[0].removed);
+  const snap2 = guards.map((g) => ({ ...g }));
+  const thrown2 = placed(0, SHEET.houseX, SHEET.centerY);
+  thrown2.delivered = true;
+  guards[0].removed = true;
+  check('FGZ inherited protection still bites next stone',
+    freeGuardViolation(snap2, [...guards, thrown2], thrown2, 4) !== null);
 }
 {
   // A guard that only moves inside the zone is fair play.

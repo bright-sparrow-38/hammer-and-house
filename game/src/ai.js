@@ -7,9 +7,12 @@
 
 import { MATCH, SHEET, WEIGHT } from './config.js';
 import { gaussian } from './rng.js';
-import { currentScore, inFreeGuardZone, inHouse } from './rules.js';
-import { distanceToButton, effectiveFriction } from './physics.js';
+import {
+  applyDeliveryRulings, currentScore, inFreeGuardZone, inHouse,
+} from './rules.js';
+import { distanceToButton } from './physics.js';
 import { previewPath, simulateShot } from './preview.js';
+import { sweepingPolicy, sweepingPredicate } from './sweeping-policy.js';
 
 function iceOf(context) {
   return context && typeof context === 'object'
@@ -156,13 +159,18 @@ function callIntent(call, team, iceFactor, rng = null) {
 // Score one simulated outcome for the call that produced it: the count
 // it leaves, where the thrown stone died, what happened to the target,
 // and whether the contact was the intended one. Higher is better.
-function evaluateShot(stonesBefore, intent, sim) {
+function evaluateShot(stonesBefore, intent, sim, ruling = null) {
   const me = intent.team;
   const opp = 1 - me;
+  // sim.stones is the field AFTER the formal rulings: a candidate that
+  // would be penalised is scored on the restored field it would really
+  // leave, never on the pre-penalty position, and a known violation is
+  // priced out of contention outright.
   const score = currentScore(sim.stones);
   let value = score.team === me ? score.points * 120
     : score.team === opp ? -score.points * 120 : 0;
   const ghost = sim.ghost;
+  if (ruling && ruling.violation) value -= 600;
   if (ghost.removed) value -= 260;
   if (!ghost.removed && !ghost.touched &&
       ghost.x - SHEET.stoneR <= SHEET.hogX) value -= 220; // hogged
@@ -230,10 +238,19 @@ function evaluateShot(stonesBefore, intent, sim) {
 // Search the delivery over the real physics: candidate aim angles and
 // release speeds around the seed, swept and unswept where sweeping is
 // part of the call, each candidate played out to rest with simulateShot
-// (the preview's own step) and scored on the position it leaves. A
+// (the preview's own step), put through the formal delivery rulings and
+// scored on the position it would really leave. Sweeping candidates
+// replay the shared sweeping policy, not a swept-forever fiction, so
+// the searched delivery is the executed delivery. matchContext carries
+// the pre-delivery stone count (and hammer/end) explicitly — the
+// candidate is stone stonesThrown + 1 for the free-guard ruling. A
 // coarse grid finds the neighbourhood, a fine grid settles it. The
 // winner is deterministic — same sheet, same ice, same answer.
-export function solveShot(stones, call, context = 1, team = 1) {
+export function solveShot(stones, call, context = 1, team = 1,
+    matchContext = null) {
+  const stonesThrown = matchContext && typeof matchContext === 'object'
+    ? (matchContext.stonesThrown || 0)
+    : (typeof matchContext === 'number' ? matchContext : 0);
   const iceFactor = iceOf(context);
   const intent = call.intent || callIntent(call, team, iceFactor);
   const hack = { x: SHEET.hackX, y: SHEET.centerY };
@@ -250,13 +267,18 @@ export function solveShot(stones, call, context = 1, team = 1) {
   let best = null;
   const consider = (angle, speed, sweeping) => {
     const clamped = Math.max(WEIGHT.minSpeed, Math.min(WEIGHT.maxSpeed, speed));
+    const snapshot = stones.filter((s) => !s.removed).map((s) => ({ ...s }));
     const sim = simulateShot(stones, team, angle, clamped, intent.spin,
-      sweeping, context);
-    const value = evaluateShot(stones, intent, sim);
+      sweepingPredicate(intent.type, context, sweeping, team), context);
+    const ruling = applyDeliveryRulings(sim.stones, sim.ghost, snapshot,
+      stonesThrown + 1);
+    const value = evaluateShot(stones, intent, sim, ruling);
     if (!best || value > best.value) {
       best = {
         angle, speed: clamped, spin: intent.spin, sweeping,
-        value, rest: sim.rest, contact: sim.contact,
+        value, rest: sim.finalRest, contact: sim.firstContact,
+        violation: Boolean(ruling.violation),
+        sweepSteps: sim.sweepSteps,
       };
     }
   };
@@ -274,6 +296,15 @@ export function solveShot(stones, call, context = 1, team = 1) {
       consider(coarse.angle + dAngle, coarse.speed * factor, coarse.sweeping);
     }
   }
+  // No legal candidate for this call: do not default to the least-bad
+  // violation. Regenerate a draw, then a guard, under the same rulings.
+  if (best.violation && intent.type !== 'draw' && intent.type !== 'guard') {
+    for (const type of ['draw', 'guard']) {
+      const fallback = solveShot(stones, { type, target: null }, context,
+        team, matchContext);
+      if (!fallback.violation) return { ...fallback, fallbackFrom: intent.type };
+    }
+  }
   return { ...best, intent, aimPoint };
 }
 
@@ -281,20 +312,30 @@ export function solveShot(stones, call, context = 1, team = 1) {
 // add human error like a real arm would — sideways on the aim, along the
 // track on the weight, both scaled by the rival's ladder tier. The
 // solver's sweeping choice rides along so her sweepers can execute it.
-export function planDelivery(stones, call, rival, rng, context = 1, team = 1) {
+export function planDelivery(stones, call, rival, rng, context = 1, team = 1,
+    matchContext = null) {
   const intent = callIntent(call, team, iceOf(context), rng);
-  const solved = solveShot(stones, { ...call, intent }, context, team);
+  const solved = solveShot(stones, { ...call, intent }, context, team,
+    matchContext);
+  const effective = solved.intent || intent;
   const hack = { x: SHEET.hackX, y: SHEET.centerY };
   const aimDist = Math.max(120, Math.hypot(
-    intent.aim.x - hack.x, intent.aim.y - hack.y));
+    effective.aim.x - hack.x, effective.aim.y - hack.y));
   const angle = solved.angle + gaussian(rng, rival.error) / aimDist;
   let speed = solved.speed + gaussian(rng, rival.weightError) * 4.2;
   speed = Math.max(WEIGHT.minSpeed, Math.min(WEIGHT.maxSpeed, speed));
   return {
-    angle, speed, spin: solved.spin, call: call.type,
-    aimPoint: solved.aimPoint, stopAt: intent.stopAt,
-    target: intent.target, sweeping: solved.sweeping,
+    angle, speed, spin: solved.spin, call: effective.type,
+    aimPoint: solved.aimPoint, stopAt: effective.stopAt,
+    target: effective.target, sweeping: solved.sweeping,
+    // The executable sweeping plan: policy + inputs, replayed verbatim
+    // by the controller at every physics substep.
+    sweepPlan: {
+      callType: effective.type, planSweep: solved.sweeping, team,
+    },
     solvedValue: solved.value, solvedRest: solved.rest,
+    solvedViolation: solved.violation,
+    solvedSweepSteps: solved.sweepSteps,
   };
 }
 
@@ -305,21 +346,12 @@ function estimateCurlDrift(speed, context = 1, team = 1) {
   return Math.abs(probe.rest.y - SHEET.centerY);
 }
 
-// Should the AI's sweepers be scrubbing? When the solver's winning plan
-// was the swept line, they scrub it; otherwise when her stone is dying
-// short of the call. She never sweeps a takeout — she wants the curl.
+// Should the AI's sweepers be scrubbing? The decision itself lives in
+// sweeping-policy.js, shared with the solver's simulation; this stays
+// as the controller's named entry point to the same function.
 export function aiWantsSweep(stone, callType, context = 1,
     planSweep = false, team = 1) {
-  if (!stone || !stone.moving || stone.team !== team) return false;
-  if (callType === 'takeout' || callType === 'raise') return false;
-  if (planSweep) {
-    return stone.x < (callType === 'guard' ? SHEET.hogX + 72 : SHEET.houseX);
-  }
-  const speed = Math.hypot(stone.vx, stone.vy);
-  const remaining = (speed * speed) / (2 * effectiveFriction(false, iceOf(context)));
-  const toHouse = SHEET.houseX - 60 - stone.x;
-  if (callType === 'guard') return remaining < (SHEET.hogX + 70 - stone.x);
-  return stone.x < SHEET.houseX && remaining < toHouse + 40;
+  return sweepingPolicy(stone, callType, context, planSweep, team);
 }
 
 export function describeCall(call, rivalName) {

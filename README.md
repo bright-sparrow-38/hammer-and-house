@@ -48,16 +48,21 @@ opponent's best. Stones dead level at the measure (within half a pixel)
 are a **measured tie**: nobody counts and the hammer stays. The hammer
 (last stone) passes to the team that did not score; a blank end keeps
 it; scoring without it is a **steal**. A stone that stops short of the
-hog line untouched is removed. For the first five stones of an end,
-guards in the **free guard zone** (hog line to tee line, outside the
-house) cannot be knocked out — every guard a delivery disturbs is
-replaced and the thrown stone is removed. Tied after six ends? Extra
-ends until somebody scores.
+hog line untouched is removed. For the first five stones of an end, an
+opponent guard in the **free guard zone** (hog line to tee line, outside
+the house) cannot be knocked out of play — the whole pre-delivery field
+is restored and the thrown stone is removed. Legal displacement is fair:
+pushing the guard into the house, or ticking it back over the hog line
+while it stays in play, is no violation. This is a simplified four-player
+rule set: the centre-line no-tick rule is not simulated. Tied after six
+ends? Extra ends until somebody scores.
 
 The opposing skip reads the house and calls her own game: guards her
 counters, freezes to yours, peels when you sit two. She solves each
 delivery by searching candidate angles, weights and sweeping over the
-real simulated trajectories, then adds aim error that shrinks as you
+real simulated trajectories, puts every candidate through the same
+formal rulings the live game applies, and executes the shared sweeping
+policy her search simulated — then adds aim error that shrinks as you
 climb the ladder. She sweeps her own stones, too.
 
 ## Run it
@@ -86,7 +91,8 @@ live stones always read the same ice.
 |---|---|
 | `config.js` | Sheet geometry, ice constants, weight dial |
 | `physics.js` | Stone motion: friction, curl, sweeping, collisions, fixed-step context |
-| `preview.js` | Aim ghost + full shot simulation on a cloned sheet |
+| `preview.js` | Aim ghost + full shot simulation on a cloned sheet (contact vs final rest kept apart) |
+| `sweeping-policy.js` | The one AI sweeping decision, replayed by search and execution alike |
 | `rules.js` | Scoring (incl. measured tie), hammer, hog line, free guard zone, match state |
 | `ai.js` | Opposing skip: situational call choice + trajectory-search delivery solving |
 | `calls.js` | The five shot calls and their suggested weights |

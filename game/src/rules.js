@@ -99,46 +99,63 @@ export function violatesHogLine(stone) {
     stone.x - SHEET.stoneR <= SHEET.hogX;
 }
 
-// Free-guard-zone rule, simplified and stated in the codex: while the first
-// five stones of the end are being played, opponent guards in the zone
-// cannot be knocked out. One delivery can disturb several guards at
-// once, so this collects EVERY affected guard — removed, pushed into
-// the house, or shoved out of the zone — and returns them all; the
-// caller restores them all and removes the thrown stone. A guard that
-// merely moves inside the zone is not a violation. Returns null when
-// the rule does not bite (including from the sixth stone on).
+// Fully past a sheet boundary: out of play, matching the physics
+// module's own removal test, so a constructed after-state that never
+// ran through the step is judged the same as a simulated one.
+export function outOfPlay(stone) {
+  const r = SHEET.stoneR;
+  return stone.removed || stone.x - r > SHEET.backX ||
+    stone.x + r < SHEET.left || stone.y - r < SHEET.top ||
+    stone.y + r > SHEET.bottom;
+}
+
+// Free-guard-zone rule, simplified and stated in the codex (no centre-line
+// no-tick rule): while the first five stones of the end are being played
+// — stonesThrown is the 1-based number of the stone just delivered, so
+// stones 1–5 are protected and the sixth is free — an opponent guard in
+// the zone cannot be knocked OUT OF PLAY. Legal displacement is fair:
+// pushed into the house, shoved sideways, or ticked back over the hog
+// line while still in play is not a violation. A guard ticked back over
+// the hog line keeps its protection (fgzProtected) for the next stone,
+// as in the real R6(a); entering the house ends the protection.
 export function freeGuardViolation(before, after, thrownStone, stonesThrown) {
   if (stonesThrown > MATCH.fgzStones) return null;
   const guards = [];
   for (const was of before) {
     if (was.team === thrownStone.team) continue;
-    if (!inFreeGuardZone(was)) continue;
+    if (!inFreeGuardZone(was) && !was.fgzProtected) continue;
     const now = after.find((s) => s.id === was.id);
-    if (!now || now.removed || !inFreeGuardZone(now)) guards.push(was);
+    if (!now || outOfPlay(now)) guards.push(was);
   }
   if (guards.length === 0) return null;
-  return { guards, thrown: thrownStone };
+  return { guards, protectedGuards: guards, thrown: thrownStone };
 }
 
 // Apply the two removal rulings to a finished delivery, in rule order:
-// free guard zone first (every affected guard back where it stood, at
-// rest, thrown stone removed), then the hog line. The live controller
-// and the headless match tests share this exact code, so a ruling can
-// never differ between the game and its proof. Returns what happened.
+// free guard zone first, then the hog line. A free-guard violation
+// restores the WHOLE pre-delivery field from the snapshot — every stone
+// of both teams, guards and counters alike, including any knocked out
+// of play — then removes the thrown stone, so no illegal residue of the
+// delivery survives. The live controller, the AI's candidate scoring and
+// the headless tests share this exact code, so a ruling can never differ
+// between the game, the search and its proof. Returns what happened:
+// violation.protectedGuards caused it, violation.restoredStones were
+// put back.
 export function applyDeliveryRulings(stones, thrownStone, snapshot, stonesThrown) {
   let violation = null;
   if (thrownStone && snapshot) {
     violation = freeGuardViolation(snapshot, stones, thrownStone, stonesThrown);
     if (violation) {
-      for (const was of violation.guards) {
-        const guard = stones.find((s) => s.id === was.id);
-        if (guard) {
-          guard.x = was.x;
-          guard.y = was.y;
-          guard.removed = false;
-          stopStone(guard);
-        }
+      const restoredStones = [];
+      for (const was of snapshot) {
+        const stone = stones.find((s) => s.id === was.id);
+        if (!stone) continue;
+        Object.assign(stone, { ...was });
+        stone.removed = false;
+        stopStone(stone);
+        restoredStones.push(stone);
       }
+      violation.restoredStones = restoredStones;
       thrownStone.removed = true;
       stopStone(thrownStone);
     }
@@ -147,6 +164,23 @@ export function applyDeliveryRulings(stones, thrownStone, snapshot, stonesThrown
   if (hogged) {
     thrownStone.removed = true;
     stopStone(thrownStone);
+  }
+  // Refresh protection flags for the next delivery: a stone resting in
+  // the zone is protected; one ticked back over the hog line but still
+  // in play keeps protection; anything in the house or past the tee
+  // line is just a stone again.
+  for (const stone of stones) {
+    if (stone.removed) { stone.fgzProtected = false; continue; }
+    const was = snapshot ? snapshot.find((s) => s.id === stone.id) : null;
+    const wasProtected = Boolean(stone.fgzProtected ||
+      (was && (was.fgzProtected || inFreeGuardZone(was))));
+    if (inFreeGuardZone(stone)) stone.fgzProtected = true;
+    else if (!(wasProtected && !inHouse(stone) &&
+               stone.x <= SHEET.hogX + SHEET.stoneR)) {
+      stone.fgzProtected = false;
+    } else {
+      stone.fgzProtected = true;
+    }
   }
   return { violation, hogged };
 }

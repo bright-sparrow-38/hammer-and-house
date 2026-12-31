@@ -122,11 +122,15 @@ export function replayHammerShot(capture = false) {
   let collisions = 0;
   let sweeping = false;
   const dt = 1 / 60;
+  // The sweeping window is a per-substep predicate, the same mechanism
+  // the AI policy rides, so the replay's switch points do not depend on
+  // the frame grouping.
+  const sweepWindow = (s) => s === runner && s.moving && !s.removed &&
+    s.x >= REPLAY.sweepFromX && s.x < REPLAY.sweepUntilX;
   while (stones.some((s) => s.moving && !s.removed) && time < 20) {
-    sweeping = runner.moving && !runner.removed &&
-      runner.x >= REPLAY.sweepFromX && runner.x < REPLAY.sweepUntilX;
+    sweeping = sweepWindow(runner);
     for (const mark of brushTrail) mark.life -= dt * 0.16;
-    const events = stepStones(stones, dt, sweeping ? runner.id : -1, physics);
+    const events = stepStones(stones, dt, sweepWindow, physics);
     collisions += events.length;
     time += dt;
     if (sweeping) {
@@ -140,6 +144,7 @@ export function replayHammerShot(capture = false) {
     }
     if (capture && runner.x >= REPLAY.captureX) break;
   }
+  sweeping = sweepWindow(runner);
   const liveTrail = brushTrail.filter((m) => m.life > 0);
 
   // Telemetry exactly as the live HUD computes it, from the stone itself.

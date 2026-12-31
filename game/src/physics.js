@@ -97,9 +97,12 @@ export function curlAccel(stone, sweeping, speed = speedOf(stone)) {
 
 // Advance every stone by dt seconds of frame time, consumed in fixed
 // PHYSICS_STEP increments from the context accumulator. `sweepingId` is
-// the stone under the brushes (only the delivered stone may be swept).
-// Returns collision events ({a, b, impact}) so the caller can play
-// granite sounds and shake nothing.
+// the stone under the brushes (only the delivered stone may be swept),
+// or a predicate stone -> boolean evaluated at every substep — the AI's
+// sweeping policy rides in this way, so its switch points land on the
+// same substep in the search simulation and the live delivery whatever
+// the frame grouping. Returns collision events ({a, b, impact}) so the
+// caller can play granite sounds and shake nothing.
 export function stepStones(stones, dt, sweepingId = -1, context = 1) {
   const ctx = asContext(context);
   const events = [];
@@ -109,7 +112,9 @@ export function stepStones(stones, dt, sweepingId = -1, context = 1) {
   for (let s = 0; s < steps; s++) {
     for (const stone of stones) {
       if (stone.removed || !stone.moving) continue;
-      const sweeping = stone.id === sweepingId;
+      const sweeping = typeof sweepingId === 'function'
+        ? Boolean(sweepingId(stone))
+        : stone.id === sweepingId;
       stone.swept = sweeping;
       const speed = speedOf(stone);
       let finalSpeed = speed;

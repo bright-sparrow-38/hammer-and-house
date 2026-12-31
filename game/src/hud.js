@@ -4,10 +4,12 @@
 // aim-preview ghost lines. Drawing only; input lives in main.js, which
 // reads the hit regions registered here each frame.
 
-import { MATCH, SHEET, VIEW, WEIGHT } from './config.js';
+import { ICE, MATCH, SHEET, VIEW, WEIGHT } from './config.js';
 import { RIVALS, TEAMS } from './teams.js';
 import { SHOT_TYPES } from './calls.js';
-import { currentScore, endLabel, teamToThrow } from './rules.js';
+import {
+  currentScore, endLabel, inFreeGuardZone, inHouse, teamToThrow,
+} from './rules.js';
 import { ACCENT, button, font, roundRect, text } from './draw-utils.js';
 import { drawStone } from './stone-art.js';
 
@@ -43,21 +45,34 @@ export function drawScoreboard(ctx, state) {
       text(ctx, '⚒ HAMMER', hx, 34, 15, '#3a2c00', 'center', 900);
       text(ctx, 'LAST STONE', hx, 49, 10, '#3a2c00', 'center', 800);
     }
-    // Stones still to throw this end, as labelled pips. A stone in motion
-    // still counts as this team's last stone until it stops.
+    // Stones still in hand, as labelled pips. The stone in motion is
+    // NOT in hand: it gets a hollow outlined pip of its own and the
+    // label says it is running, so "1 LEFT" never reads as a stone
+    // still waiting to be thrown while one is already away.
     const thrownByTeam = countThrown(match, team);
-    const inMotion = state.phase === 'sliding' && state.deliveredTeam === team ? 1 : 0;
-    const leftCount = MATCH.stonesPerEnd - thrownByTeam + inMotion;
+    const inMotion = state.phase === 'sliding' && state.deliveredTeam === team;
+    const leftCount = MATCH.stonesPerEnd - thrownByTeam;
     for (let i = 0; i < MATCH.stonesPerEnd; i++) {
       const px = (left ? 36 : VIEW.width - 36 - 8 * 22) + i * 22;
       ctx.beginPath();
       ctx.arc(px + 8, 80, 7.5, 0, Math.PI * 2);
-      ctx.fillStyle = i < leftCount
-        ? TEAMS[team].stone : 'rgba(255,255,255,0.16)';
-      ctx.fill();
+      if (inMotion && i === leftCount) {
+        ctx.strokeStyle = TEAMS[team].stone;
+        ctx.lineWidth = 2.5;
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = i < leftCount
+          ? TEAMS[team].stone : 'rgba(255,255,255,0.16)';
+        ctx.fill();
+      }
     }
-    text(ctx, match.over ? 'MATCH OVER' : `${leftCount} STONE${leftCount === 1 ? '' : 'S'} LEFT`,
-      left ? 228 : VIEW.width - 228, 80, 11, '#9fc6dd', left ? 'left' : 'right', 800);
+    const leftLabel = match.over ? 'MATCH OVER'
+      : inMotion
+        ? (leftCount === 0 ? 'LAST RUNNING' : 'STONE RUNNING')
+        : leftCount === 1 ? '1 TO THROW'
+          : `${leftCount} TO THROW`;
+    text(ctx, leftLabel,
+      left ? 220 : VIEW.width - 228, 80, 11, '#9fc6dd', left ? 'left' : 'right', 800);
   });
 
   text(ctx, 'HAMMER & HOUSE', VIEW.width / 2, 26, 17, '#ffd94d', 'center', 900);
@@ -77,17 +92,19 @@ export function drawScoreboard(ctx, state) {
   // The ice number is the physics context's own factor — one source.
   const ice = state.physics ? state.physics.iceFactor : 1;
   const iceLabel = ice < 0.99 ? 'FAST' : ice > 1.01 ? 'GRIPPY' : 'TRUE';
+  // Throw pill on your side of the board, ice on theirs: ownership is
+  // readable at a glance, never borrowed from the neighbouring team.
   ctx.fillStyle = 'rgba(255,255,255,0.14)';
-  roundRect(ctx, VIEW.width / 2 - 330, 68, 150, 24, 12);
+  roundRect(ctx, VIEW.width / 2 + 180, 68, 150, 24, 12);
   ctx.fill();
-  text(ctx, `ICE ${ice.toFixed(2)}× ${iceLabel}`, VIEW.width / 2 - 255, 81, 12,
+  text(ctx, `ICE ${ice.toFixed(2)}× ${iceLabel}`, VIEW.width / 2 + 255, 81, 12,
     '#cfe8f5', 'center', 800);
   if (!match.over) {
     const yours = state.deliveredTeam === 0;
     ctx.fillStyle = yours ? '#2e9e6b' : '#7a1f3d';
-    roundRect(ctx, VIEW.width / 2 + 180, 68, 150, 24, 12);
+    roundRect(ctx, VIEW.width / 2 - 306, 68, 140, 24, 12);
     ctx.fill();
-    text(ctx, yours ? '● YOUR THROW' : '● THEIR THROW', VIEW.width / 2 + 255, 81, 12,
+    text(ctx, yours ? '● YOUR THROW' : '● THEIR THROW', VIEW.width / 2 - 236, 81, 12,
       '#ffffff', 'center', 900);
   }
 }
@@ -98,6 +115,48 @@ function countThrown(match, team) {
     if (teamToThrow(match.hammer, i) === team) n++;
   }
   return n;
+}
+
+// Sweeping multipliers read off the physics constants, never re-typed:
+// friction ×0.7 is +43% free-ice travel, curl ×0.42 is −58% bend.
+export function sweepEffectLabel() {
+  const curl = Math.round((1 - ICE.sweepCurl) * 100);
+  const travel = Math.round((1 / ICE.sweepFriction - 1) * 100);
+  return `−${curl}% CURL, +${travel}% TRAVEL`;
+}
+
+function countLabel(score) {
+  if (score.tied) return 'TIED';
+  if (score.team === -1) return 'EMPTY';
+  return `${TEAMS[score.team].short} ${score.points}`;
+}
+
+// BEFORE → IF IT WORKS, from the controller's ruled simulation of the
+// current aim (state.previewOutcome). Falls back to intent-only wording
+// when no simulation has run yet — never to an invented count.
+export function consequenceText(state) {
+  const outcome = state.previewOutcome;
+  if (!outcome) {
+    return {
+      draw: 'Stop closest and the count is yours.',
+      guard: 'Blocks their line — they must curl around or peel it.',
+      takeout: 'Clears their best stone out of the house.',
+      freeze: 'Touching theirs: a hit now risks promoting your stone.',
+      raise: 'Your front stone promotes into the house if it sticks.',
+    }[state.shotType] || '';
+  }
+  if (outcome.violation) {
+    return 'FGZ PROTECTED — knocking it out restores the field.';
+  }
+  if (outcome.hogged) return 'HOGGED at this weight — it never crosses.';
+  const before = countLabel(outcome.before);
+  const after = countLabel(outcome.after);
+  const contact = outcome.contact
+    ? ` · contact: ${TEAMS[outcome.contact.hit.team].short}` +
+      `${inHouse(outcome.contact.hit) ? ' counter'
+        : inFreeGuardZone(outcome.contact.hit) ? ' guard' : ' stone'}`
+    : '';
+  return `COUNT ${before} → ${after} if this line holds${contact}.`;
 }
 
 // ---- controls ---------------------------------------------------------------
@@ -118,8 +177,8 @@ export function drawControlBar(ctx, state) {
       VIEW.width / 2, y + 30, 24, state.sweeping ? '#ffd94d' : '#ffffff', 'center', 900);
     const t = state.telemetry;
     text(ctx, t
-      ? `SPEED ${t.speed} · CURL ${t.curl} px/s² · TRAVEL LEFT ~${t.travelLeft}px` +
-        (t.sweeping ? ' · SWEEP: −58% CURL, +43% TRAVEL' : '')
+      ? `SPEED ${t.speed} · CURL ${t.curl} px/s² · EST. TRAVEL ~${t.travelLeft}px` +
+        (t.sweeping ? ` · SWEEP: ${sweepEffectLabel()}` : '')
       : (state.message || ''), VIEW.width / 2, y + 62, 16, '#9fc6dd', 'center', 700);
     return;
   }
@@ -138,26 +197,15 @@ export function drawControlBar(ctx, state) {
     });
   });
   const call = SHOT_TYPES.find((s) => s.id === state.shotType);
-  // Consequence line: what this call does to the score if it comes off,
-  // read from the live house — tactics change the count, not just the dot.
-  const countingNow = currentScore(state.stones);
-  const consequence = {
-    draw: countingNow.tied
-      ? 'Measured tie — stop closest and the count is yours.'
-      : countingNow.team === 0
-        ? `Land inside theirs and you count ${countingNow.points + 1}.`
-        : 'Stop closest and the count flips to you.',
-    guard: 'Blocks their line — they must curl around or peel it.',
-    takeout: countingNow.team === 1
-      ? `Remove their counter and their ${countingNow.points} becomes 0.`
-      : 'Clears their best stone out of the house.',
-    freeze: 'Touching theirs: a hit now risks promoting your stone.',
-    raise: 'Your front stone promotes into the house — count +1 if it sticks.',
-  }[state.shotType] || '';
+  // Consequence line: the count before and the count the simulated
+  // no-sweep delivery actually leaves, after the formal rulings. A
+  // takeout against a sitting two reads 2 → 1, never a promised 0;
+  // the call names the intent, the simulation names the outcome.
+  const consequence = consequenceText(state);
   text(ctx, call ? `${call.blurb} ${consequence}` : '', 28, y + 68, 14, '#cfe8f5', 'left', 600);
   if (state.shotReport && state.shotReport.team === 0) {
     const r = state.shotReport;
-    text(ctx, `LAST: weight ${r.weight} · stopped ${r.offset}px from preview · ${r.reason}`,
+    text(ctx, `LAST: weight ${r.weight} · ${r.reason}`,
       28, y + 88 > VIEW.height - 4 ? VIEW.height - 8 : y + 88, 12, '#ffd94d', 'left', 700);
   }
 
@@ -190,7 +238,7 @@ export function drawControlBar(ctx, state) {
   ctx.fill();
   ctx.fillRect(markerX - 2, y + 29, 4, 25);
   state.hit.push({ id: 'weight', x: mx, y: y + 20, w: mw, h: 40 });
-  text(ctx, 'SWEEPING: −58% CURL · +43% TRAVEL', mx + mw / 2, y + 68, 11,
+  text(ctx, `SWEEPING: ${sweepEffectLabel()}`, mx + mw / 2, y + 68, 11,
     '#9fc6dd', 'center', 700);
 
   button(ctx, state, 'deliver', 1148, y + 10, 112, 62, 'DELIVER', {
@@ -272,10 +320,27 @@ function drawPreviewPath(ctx, preview, dotColor, label, labelDy) {
   text(ctx, label, end.x, end.y + labelDy + 1, 12, dotColor, 'center', 900);
 }
 
+// The label names the event the line ends in: CONTACT (with whose stone
+// it hits) or REST. A swept line ending in contact is never left to
+// read as "sweeping stops shorter" beside an unswept rest ring.
+function previewLabel(preview, swept) {
+  const head = swept ? 'SWEEP ALL' : 'NO SWEEP';
+  if (preview.contact) {
+    const hit = preview.contact.hit;
+    const what = inHouse(hit) ? 'counter'
+      : inFreeGuardZone(hit) ? 'guard' : 'stone';
+    return `${head} → CONTACT · ${TEAMS[hit.team].short} ${what}`;
+  }
+  if (preview.removed) return `${head} → OUT`;
+  return `${head} → REST`;
+}
+
 export function drawPreview(ctx, state) {
   if (!state.preview) return;
-  drawPreviewPath(ctx, state.previewSwept, '#2f7fc8', 'SWEPT — FARTHER, STRAIGHTER', -58);
-  drawPreviewPath(ctx, state.preview, '#0e4d73', 'NO SWEEP — CURLS IN', 42);
+  drawPreviewPath(ctx, state.previewSwept, '#2f7fc8',
+    previewLabel(state.previewSwept, true), -58);
+  drawPreviewPath(ctx, state.preview, '#0e4d73',
+    previewLabel(state.preview, false), 42);
   // The stone in hand, waiting at the hack.
   drawStone(ctx, {
     team: 0, x: SHEET.hackX, y: SHEET.centerY,
